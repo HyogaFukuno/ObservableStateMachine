@@ -22,6 +22,7 @@ namespace ObservableStateMachine;
 /// </para>
 /// <para>
 /// インスタンスは遷移のたびに作り直されず、再利用される。滞在ごとの状態は <see cref="OnEnter"/> で初期化すること。
+/// メンバ変数の値をスナップショットの対象にする場合は、<see cref="State{TContext, TSnapshot}"/> を継承すること。
 /// </para>
 /// </remarks>
 /// <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
@@ -93,7 +94,7 @@ public abstract class State<TContext> : IDisposable
     /// </para>
     /// <para>
     /// オペレーターが内部で数えている時間や回数は、スナップショットに保存されない。
-    /// 復元の対象にするステートでは、経過時間などをコンテキストで数え、<see cref="CompleteTick"/> で終了させること。
+    /// 復元の対象にするステートでは、経過時間などを保存対象の変数で数え、<see cref="CompleteTick"/> で終了させること。
     /// </para>
     /// </remarks>
     /// <param name="ticks">フレームごとに値を流す Observable。</param>
@@ -148,7 +149,7 @@ public abstract class State<TContext> : IDisposable
     /// <remarks>
     /// <para>
     /// <see cref="OnEnter"/> の代わりに呼ばれる。<see cref="OnEnter"/> で確保しているリソースがあれば、ここで確保し直すこと。
-    /// コンテキストの値はすでに復元されている前提のため、初期化してはならない。
+    /// コンテキストと <see cref="State{TContext, TSnapshot}"/> で保存した値はすでに復元されている前提のため、初期化してはならない。
     /// </para>
     /// <para>
     /// 以降の終了処理は通常と同じで、遷移やキャンセルで終了するときは <see cref="OnExit"/> が呼ばれる。
@@ -162,7 +163,7 @@ public abstract class State<TContext> : IDisposable
     /// </summary>
     /// <remarks>
     /// <see cref="OnExit"/> の代わりに呼ばれる。<see cref="OnExit"/> で解放しているリソースがあれば、ここでも解放すること。
-    /// コンテキストの値はすでに復元されている可能性があるため、変更してはならない。
+    /// コンテキストと <see cref="State{TContext, TSnapshot}"/> で保存した値は、この時点ですでに復元先の値になっている。変更してはならない。
     /// </remarks>
     /// <param name="context">共有コンテキスト。</param>
     protected virtual void OnDiscard(TContext context) { }
@@ -290,6 +291,16 @@ public abstract class State<TContext> : IDisposable
 
     /// <summary>復元のために Tick の購読を終わらせる。フレームの合間にだけ呼ぶこと。</summary>
     internal void StopTicking() => completedSubject.OnNext(Unit.Default);
+
+    /// <summary>値の保存場所を確保し、初期値を記録する。生成直後に一度だけ呼ばれる。</summary>
+    internal virtual void PrepareSnapshots(int capacity) { }
+
+    internal virtual void CaptureSnapshot(int slot) { }
+
+    internal virtual void RestoreSnapshot(int slot) { }
+
+    /// <summary>生成直後の値へ戻す。</summary>
+    internal virtual void RestoreInitialSnapshot() { }
 
     
     /// <summary>
