@@ -428,6 +428,87 @@ public class PlayerController : MonoBehaviour
 
 ロールバックの場合は、過去のフレームへ戻したあと、正しい入力で現在のフレームまで `CaptureSnapshot` と `Advance` を繰り返します。同じフレームを保存し直すと、前の値は上書きされます。`Advance()` は、実際の1フレームの間に何度でも呼べます。
 
+#### UnityFrameProvider.Updateで動かす場合
+
+`ManualFrameProvider` の代わりに、`UnityFrameProvider.Update` で毎フレーム自動的に進めながら保存することもできます。この場合は、`MonoBehaviour.Update()` の中で保存と復元を行ってください。R3はUnityのUpdateフェーズの先頭で処理を行うため、`Update()` が呼ばれる時点で、そのフレームの `OnTick` は終わっています。
+
+先ほどの例を書き換えると、次のようになります。
+
+```cs
+using System;
+using ObservableStateMachine;
+using R3;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class PlayerController : MonoBehaviour
+{
+	const int Capacity = 600;
+
+	readonly Player player = new Player();
+	readonly float[] positions = new float[Capacity];
+
+	IStateMachine<Player> stateMachine;
+	int frame;
+	int oldestFrame;
+
+	void Start()
+	{
+		var factory = new StateFactory<Player>();
+		factory.Register(() => new IdleState());
+		factory.Register(() => new DashState());
+
+		stateMachine = StateMachine.Create(player, factory, UnityFrameProvider.Update, snapshotCapacity: Capacity);
+		stateMachine.SetInitialState<IdleState>();
+		_ = stateMachine.RunAsync();
+
+		// 最初のOnTickより前の状態を、フレーム0として保存する
+		Save();
+	}
+
+	void Update()
+	{
+		if (Keyboard.current.rKey.isPressed) { Rewind(); } else { Step(); }
+		transform.position = new Vector3(player.X, 0, 0);
+	}
+
+	void Step()
+	{
+		// OnTickが終わったあとの状態を保存する
+		frame++;
+		Save();
+
+		// ここで渡した入力は、次のフレームのOnTickで使われる
+		player.DashPressed = Keyboard.current.spaceKey.isPressed;
+	}
+
+	void Save()
+	{
+		positions[frame % Capacity] = player.X;
+		stateMachine.CaptureSnapshot(frame);
+		oldestFrame = Math.Max(oldestFrame, frame - Capacity + 1);
+	}
+
+	void Rewind()
+	{
+		// 一番古いフレームに着いたあとも、毎フレーム復元し続ける
+		if (frame > oldestFrame) { frame--; }
+
+		player.X = positions[frame % Capacity];
+		stateMachine.RestoreSnapshot(frame);
+	}
+
+	void OnDestroy() => stateMachine.Dispose();
+}
+```
+
+ほかのコンポーネントの `Update()` でもコンテキストの値を変える場合は、すべて終わったあとの `LateUpdate()` で保存と復元を行ってください。
+
+`ManualFrameProvider` を使う場合とは、次の点が異なります。
+
+- 巻き戻している間もステートマシンは止まらず、毎フレーム1回 `OnTick` が呼ばれます。進んだ分は次の `Update()` の復元で元に戻りますが、`OnTick` で鳴らした効果音などは取り消せません。
+- 1フレームの間に何フレーム分も計算し直すことはできません。ネットワーク対戦などのロールバックには `ManualFrameProvider` を使ってください。
+
 #### 復元時に呼ばれるメソッド
 
 復元は遷移ではないため、`OnEnter` と `OnExit` は呼ばれません。代わりに、次の順に呼ばれます。
