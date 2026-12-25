@@ -7,16 +7,16 @@ public class SnapshotTests
     {
         var f = new StateMachineFixture();
         _ = f.Run();
-        var snapshot = f.Machine.CaptureSnapshot();
+        f.Machine.CaptureSnapshot(0);
         f.Machine.TryTransition<StateB>();
         f.A.Complete();
 
-        f.Machine.RestoreSnapshot(snapshot);
+        f.Machine.RestoreSnapshot(0);
 
         // EnterとExitの代わりに、RestoreとDiscardが呼ばれる。
         Assert.Equal(["StateA.Enter", "StateA.Exit", "StateB.Enter", "StateB.Discard", "StateA.Restore"], f.Calls);
         Assert.Equal(typeof(StateA), f.Machine.CurrentStateType);
-        Assert.Equal(snapshot, f.Machine.CaptureSnapshot());
+        Assert.False(f.Machine.IsTransitionRequested);
 
         f.Frames.Advance();
         Assert.Equal("StateA.Tick", f.Calls.Last());
@@ -28,9 +28,9 @@ public class SnapshotTests
     {
         var f = new StateMachineFixture();
         _ = f.Run();
-        var snapshot = f.Machine.CaptureSnapshot();
+        f.Machine.CaptureSnapshot(0);
 
-        for (var i = 0; i < 10; i++) { f.Machine.RestoreSnapshot(snapshot); }
+        for (var i = 0; i < 10; i++) { f.Machine.RestoreSnapshot(0); }
         f.Frames.Advance();
 
         Assert.Single(f.Calls, "StateA.Tick");
@@ -42,15 +42,14 @@ public class SnapshotTests
     {
         var f = new StateMachineFixture();
         _ = f.Run();
-        var before = f.Machine.CaptureSnapshot();
+        f.Machine.CaptureSnapshot(0);
         f.Machine.TryTransition<StateB>();
-        var requested = f.Machine.CaptureSnapshot();
-        Assert.Equal(new StateMachineSnapshot(typeof(StateA), typeof(StateB)), requested);
+        f.Machine.CaptureSnapshot(1);
 
-        f.Machine.RestoreSnapshot(before);
+        f.Machine.RestoreSnapshot(0);
         Assert.False(f.Machine.IsTransitionRequested);
 
-        f.Machine.RestoreSnapshot(requested);
+        f.Machine.RestoreSnapshot(1);
         Assert.True(f.Machine.IsTransitionRequested);
         f.A.Complete();
         Assert.Equal(typeof(StateB), f.Machine.CurrentStateType);
@@ -61,7 +60,8 @@ public class SnapshotTests
     {
         var f = new StateMachineFixture();
         var run = f.Run();
-        f.Machine.RestoreSnapshot(f.Machine.CaptureSnapshot());
+        f.Machine.CaptureSnapshot(0);
+        f.Machine.RestoreSnapshot(0);
 
         f.Machine.Cancel();
 
@@ -75,47 +75,56 @@ public class SnapshotTests
         var f = new StateMachineFixture();
         var run = f.Run();
         f.Machine.TryTransition<StateB>();
-        var snapshot = f.Machine.CaptureSnapshot();
+        f.Machine.CaptureSnapshot(0);
         f.Machine.Cancel();
         await StateMachineFixture.AssertCanceled(run);
 
-        f.Machine.RestoreSnapshot(snapshot);
+        f.Machine.RestoreSnapshot(0);
         Assert.Null(f.Machine.CurrentStateType);
-        Assert.Equal(snapshot, f.Machine.CaptureSnapshot());
+
+        // 再開する前に保存し直しても、同じ状態として扱う。
+        f.Machine.CaptureSnapshot(1);
+        f.Machine.SetInitialState<StateB>();
+        f.Machine.RestoreSnapshot(1);
 
         _ = f.Run();
         Assert.Equal("StateA.Restore", f.Calls.Last());
-        Assert.Equal(snapshot, f.Machine.CaptureSnapshot());
+        Assert.Equal(typeof(StateA), f.Machine.CurrentStateType);
+        f.A.Complete();
+        Assert.Equal(typeof(StateB), f.Machine.CurrentStateType);
     }
 
     [Fact]
     public async Task 開始前へ復元するとRunAsyncが終了し初期ステートから再実行できる()
     {
         var f = new StateMachineFixture();
-        var notStarted = f.Machine.CaptureSnapshot();
-        Assert.Equal(new StateMachineSnapshot(null, typeof(StateA)), notStarted);
+        f.Machine.CaptureSnapshot(0);
         var run = f.Run();
 
-        f.Machine.RestoreSnapshot(notStarted);
+        f.Machine.RestoreSnapshot(0);
         await StateMachineFixture.Finish(run);
 
         Assert.Equal(["StateA.Enter", "StateA.Discard"], f.Calls);
-        Assert.Equal(notStarted, f.Machine.CaptureSnapshot());
 
         _ = f.Run();
         Assert.Equal("StateA.Enter", f.Calls.Last());
     }
 
     [Fact]
-    public void 復元後にSetInitialStateを呼ぶと初期ステートを優先する()
+    public async Task 復元後にSetInitialStateを呼ぶと初期ステートを優先する()
     {
         var f = new StateMachineFixture();
-        f.Machine.RestoreSnapshot(new StateMachineSnapshot(typeof(StateB), typeof(StateA)));
+        var run = f.Run();
+        f.Machine.TryTransition<StateB>();
+        f.Machine.CaptureSnapshot(0);
+        f.Machine.Cancel();
+        await StateMachineFixture.AssertCanceled(run);
+        f.Machine.RestoreSnapshot(0);
 
-        f.Machine.SetInitialState<StateA>();
+        f.Machine.SetInitialState<StateB>();
         _ = f.Run();
 
-        Assert.Equal(["StateA.Enter"], f.Calls);
+        Assert.Equal("StateB.Enter", f.Calls.Last());
         Assert.False(f.Machine.IsTransitionRequested);
     }
 
@@ -130,10 +139,11 @@ public class SnapshotTests
     {
         var f = new StateMachineFixture();
         var exceptions = new List<Exception?>();
+        f.Machine.CaptureSnapshot(1);
         void TrySnapshot()
         {
-            exceptions.Add(Record.Exception(() => f.Machine.CaptureSnapshot()));
-            exceptions.Add(Record.Exception(() => f.Machine.RestoreSnapshot(new StateMachineSnapshot(typeof(StateB), null))));
+            exceptions.Add(Record.Exception(() => f.Machine.CaptureSnapshot(0)));
+            exceptions.Add(Record.Exception(() => f.Machine.RestoreSnapshot(1)));
         }
 
         switch (callback)
@@ -147,13 +157,17 @@ public class SnapshotTests
         }
 
         _ = f.Run();
-        if (callback is "Restore" or "Discard") { f.Machine.RestoreSnapshot(new StateMachineSnapshot(typeof(StateA), null)); }
+        if (callback is "Restore" or "Discard")
+        {
+            f.Machine.CaptureSnapshot(2);
+            f.Machine.RestoreSnapshot(2);
+        }
+
         f.Frames.Advance();
         f.A.Complete();
 
         Assert.NotEmpty(exceptions);
-        Assert.All(exceptions, static x => Assert.IsType<InvalidOperationException>(x));
-        Assert.DoesNotContain("StateB.Restore", f.Calls);
+        Assert.All(exceptions, static x => Assert.Contains("callbacks", Assert.IsType<InvalidOperationException>(x).Message));
     }
 
     [Fact]
@@ -165,7 +179,7 @@ public class SnapshotTests
         async Task RunThenCapture()
         {
             await f.Run();
-            exception = Record.Exception(() => f.Machine.CaptureSnapshot());
+            exception = Record.Exception(() => f.Machine.CaptureSnapshot(0));
         }
 
         var run = RunThenCapture();
@@ -176,18 +190,41 @@ public class SnapshotTests
     }
 
     [Fact]
-    public void 未登録の型を含む復元は失敗し元の状態を保つ()
+    public void 存在しないフレームの復元は失敗し元の状態を保つ()
     {
         var f = new StateMachineFixture();
         _ = f.Run();
+        for (var frame = 0; frame <= StateMachineFixture.SnapshotCapacity; frame++) { f.Machine.CaptureSnapshot(frame); }
         f.Machine.TryTransition<StateB>();
-        var before = f.Machine.CaptureSnapshot();
 
-        Assert.Throws<InvalidOperationException>(() => f.Machine.RestoreSnapshot(new StateMachineSnapshot(typeof(StateB), typeof(UnregisteredState))));
+        // 0 は 4 で上書き済み、5 は同じ場所に 1 があるだけで、どちらも別のフレームの状態へ戻してはならない。
+        Assert.Throws<InvalidOperationException>(() => f.Machine.RestoreSnapshot(0));
+        Assert.Throws<InvalidOperationException>(() => f.Machine.RestoreSnapshot(5));
 
-        Assert.Equal(before, f.Machine.CaptureSnapshot());
+        Assert.True(f.Machine.IsTransitionRequested);
         f.Frames.Advance();
         Assert.Equal("StateA.Tick", f.Calls.Last());
+
+        // 上書きされていないフレームは、すべて復元できる。
+        for (var frame = 1; frame <= StateMachineFixture.SnapshotCapacity; frame++) { f.Machine.RestoreSnapshot(frame); }
+        Assert.False(f.Machine.IsTransitionRequested);
+    }
+
+    [Fact]
+    public void フレーム番号と容量の誤りは例外になる()
+    {
+        var f = new StateMachineFixture();
+        Assert.Throws<InvalidOperationException>(() => f.Machine.RestoreSnapshot(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => f.Machine.CaptureSnapshot(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => f.Machine.RestoreSnapshot(-1));
+
+        var factory = new StateFactory<TestContextLog>();
+        Assert.Throws<ArgumentOutOfRangeException>(() => StateMachine.Create(f.Log, factory, f.Frames, -1));
+
+        // 容量を指定しない場合は使えない。
+        using var disabled = StateMachine.Create(f.Log, factory, f.Frames);
+        Assert.Throws<InvalidOperationException>(() => disabled.CaptureSnapshot(0));
+        Assert.Throws<InvalidOperationException>(() => disabled.RestoreSnapshot(0));
     }
 
     [Fact]
@@ -196,14 +233,20 @@ public class SnapshotTests
         using var context = new SingleThreadSynchronizationContext();
         var f = new StateMachineFixture();
         var run = await context.InvokeAsync(() => f.Run());
-        var snapshot = new StateMachineSnapshot(typeof(StateB), null);
+        await context.InvokeAsync(() =>
+        {
+            f.Machine.CaptureSnapshot(0);
+            f.Machine.TryTransition<StateB>();
+            f.A.Complete();
+            return true;
+        });
 
-        Assert.Throws<InvalidOperationException>(() => f.Machine.RestoreSnapshot(snapshot));
-        Assert.Equal(typeof(StateA), f.Machine.CurrentStateType);
+        Assert.Throws<InvalidOperationException>(() => f.Machine.RestoreSnapshot(0));
+        Assert.Equal(typeof(StateB), f.Machine.CurrentStateType);
 
         // 同じ SynchronizationContext からなら、呼び出しの中で復元が完了する。
-        var restored = await context.InvokeAsync(() => { f.Machine.RestoreSnapshot(snapshot); return f.Machine.CurrentStateType; });
-        Assert.Equal(typeof(StateB), restored);
+        var restored = await context.InvokeAsync(() => { f.Machine.RestoreSnapshot(0); return f.Machine.CurrentStateType; });
+        Assert.Equal(typeof(StateA), restored);
 
         await f.Machine.DisposeAsync();
         await StateMachineFixture.AssertCanceled(run);
@@ -215,18 +258,20 @@ public class SnapshotTests
         var restore = new StateMachineFixture();
         restore.A.Restoring = static () => throw new InvalidDataException("restore");
         var restoreRun = restore.Run();
-        restore.Machine.RestoreSnapshot(restore.Machine.CaptureSnapshot());
+        restore.Machine.CaptureSnapshot(0);
+        restore.Machine.RestoreSnapshot(0);
         Assert.Equal("restore", (await Assert.ThrowsAsync<InvalidDataException>(() => StateMachineFixture.Finish(restoreRun))).Message);
 
         var discard = new StateMachineFixture();
         discard.A.Discarding = static () => throw new InvalidDataException("discard");
         var discardRun = discard.Run();
-        discard.Machine.RestoreSnapshot(discard.Machine.CaptureSnapshot());
+        discard.Machine.CaptureSnapshot(0);
+        discard.Machine.RestoreSnapshot(0);
         Assert.Equal("discard", (await Assert.ThrowsAsync<InvalidDataException>(() => StateMachineFixture.Finish(discardRun))).Message);
 
         // 失敗した復元の情報が、次の実行に持ち越されない。
-        Assert.Equal(default, restore.Machine.CaptureSnapshot());
-        Assert.Equal(default, discard.Machine.CaptureSnapshot());
+        Assert.False(restore.Machine.IsTransitionRequested);
+        Assert.False(discard.Machine.IsTransitionRequested);
     }
 
     [Fact]
@@ -235,7 +280,7 @@ public class SnapshotTests
         var f = new StateMachineFixture();
         f.Machine.Dispose();
 
-        Assert.Throws<ObjectDisposedException>(() => f.Machine.CaptureSnapshot());
-        Assert.Throws<ObjectDisposedException>(() => f.Machine.RestoreSnapshot(default));
+        Assert.Throws<ObjectDisposedException>(() => f.Machine.CaptureSnapshot(0));
+        Assert.Throws<ObjectDisposedException>(() => f.Machine.RestoreSnapshot(0));
     }
 }
