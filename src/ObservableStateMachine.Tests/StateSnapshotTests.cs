@@ -45,7 +45,7 @@ public class StateSnapshotTests
 
         protected override void OnDiscard(Context context) => context.Calls.Add($"{GetType().Name}.Discard:{Count}");
 
-        protected override void OnRestore(Context context) => context.Calls.Add($"{GetType().Name}.Restore:{Count}");
+        protected override void OnResume(Context context) => context.Calls.Add($"{GetType().Name}.Resume:{Count}");
     }
 
     sealed class First : CounterState;
@@ -96,7 +96,7 @@ public class StateSnapshotTests
     }
 
     [Fact]
-    public void 滞在していないステートの値も復元しOnDiscardとOnRestoreの前に終わる()
+    public void 滞在していないステートの値も復元しOnDiscardとOnResumeの間に行う()
     {
         var (machine, _, context) = Start();
         var first = machine.At<First>();
@@ -112,7 +112,7 @@ public class StateSnapshotTests
         machine.RestoreSnapshot(0);
 
         Assert.Equal((1, 2), (first.Count, second.Count));
-        Assert.Equal(["Second.Discard:2", "First.Restore:1"], context.Calls);
+        Assert.Equal(["Second.Discard:20", "First.Resume:1"], context.Calls);
     }
 
     [Fact]
@@ -150,6 +150,30 @@ public class StateSnapshotTests
         Assert.Equal(101, first.Count);
         await machine.DisposeAsync();
         await StateMachineFixture.AssertCanceled(run);
+    }
+
+    [Fact]
+    public async Task RestoreStateの例外は実行中ならRunAsyncへ実行中でなければ呼び出し元へ届く()
+    {
+        var factory = new StateFactory<Context>();
+        factory.Register(static () => new First());
+        using var machine = StateMachine.Create(new Context(), factory, new ManualFrameProvider(), 4);
+        machine.SetInitialState<First>();
+        var run = machine.RunAsync(CancellationToken.None).AsTask();
+        machine.CaptureSnapshot(0);
+        machine.At<First>().Restoring = static () => throw new InvalidDataException();
+
+        machine.RestoreSnapshot(0);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => StateMachineFixture.Finish(run));
+        Assert.Null(machine.CurrentStateType);
+        Assert.Throws<InvalidDataException>(() => machine.RestoreSnapshot(0));
+
+        // 失敗した後でも、もう一度復元して再開できる。
+        machine.At<First>().Restoring = null;
+        machine.RestoreSnapshot(0);
+        _ = machine.RunAsync(CancellationToken.None);
+        Assert.Equal(typeof(First), machine.CurrentStateType);
     }
 
     [Fact]

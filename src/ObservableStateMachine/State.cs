@@ -18,7 +18,7 @@ namespace ObservableStateMachine;
 /// </para>
 /// <para>
 /// スナップショットの復元では、<see cref="OnEnter"/> と <see cref="OnExit"/> の代わりに
-/// <see cref="OnRestore"/> と <see cref="OnDiscard"/> が呼ばれる。
+/// <see cref="OnResume"/> と <see cref="OnDiscard"/> が呼ばれる。
 /// </para>
 /// <para>
 /// インスタンスは遷移のたびに作り直されず、再利用される。滞在ごとの状態は <see cref="OnEnter"/> で初期化すること。
@@ -156,14 +156,15 @@ public abstract class State<TContext> : IDisposable
     /// </para>
     /// </remarks>
     /// <param name="context">共有コンテキスト。</param>
-    protected virtual void OnRestore(TContext context) { }
+    protected virtual void OnResume(TContext context) { }
 
     /// <summary>
     /// スナップショットの復元によって、このステートの実行が打ち切られるときに呼ばれる。
     /// </summary>
     /// <remarks>
     /// <see cref="OnExit"/> の代わりに呼ばれる。<see cref="OnExit"/> で解放しているリソースがあれば、ここでも解放すること。
-    /// コンテキストと <see cref="State{TContext, TSnapshot}"/> で保存した値は、この時点ですでに復元先の値になっている。変更してはならない。
+    /// メンバ変数は、<see cref="State{TContext, TSnapshot}.RestoreState"/> で書き戻される前の値のままである。
+    /// 一方、コンテキストの値はすでに復元されている可能性があるため、変更してはならない。
     /// </remarks>
     /// <param name="context">共有コンテキスト。</param>
     protected virtual void OnDiscard(TContext context) { }
@@ -224,11 +225,11 @@ public abstract class State<TContext> : IDisposable
         finally { invoking = false; }
     }
 
-    internal void Restore(TContext context)
+    internal void Resume(TContext context)
     {
         IsCompletionRequested = false;
         invoking = true;
-        try { OnRestore(context); }
+        try { OnResume(context); }
         finally { invoking = false; }
     }
 
