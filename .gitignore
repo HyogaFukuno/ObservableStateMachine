@@ -1,0 +1,24 @@
+bin/
+obj/
+/packages/
+riderModule.iml
+/_ReSharper.Caches/
+
+# macOS
+.DS_Store
+
+# IDE user settings
+*.DotSettings.user
+*.user
+
+# Unity
+/src/ObservableStateMachine.Tests.Unity/[Ll]ibrary/
+/src/ObservableStateMachine.Tests.Unity/[Tt]emp/
+/src/ObservableStateMachine.Tests.Unity/[Ll]ogs/
+/src/ObservableStateMachine.Tests.Unity/[Uu]ser[Ss]ettings/
+/src/ObservableStateMachine.Tests.Unity/[Bb]uild/
+/src/ObservableStateMachine.Tests.Unity/[Bb]uilds/
+/src/ObservableStateMachine.Tests.Unity/[Mm]emoryCaptures/
+/src/ObservableStateMachine.Tests.Unity/*.csproj
+/src/ObservableStateMachine.Tests.Unity/*.sln
+/src/ObservableStateMachine.Tests.Unity/*.slnx
