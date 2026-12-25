@@ -1,0 +1,645 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>ObservableStateMachine</name>
+    </assembly>
+    <members>
+        <member name="T:ObservableStateMachine.IStateHost`1">
+            <summary>
+            ステートから見た、自身をホストしているステートマシン。遷移操作のみを公開する。
+            </summary>
+            <remarks>
+            遷移メソッドは次のステートを指定するだけで、現在のステートを終了させない。
+            現在のステートが <see cref="M:ObservableStateMachine.State`1.CompleteTick"/> の呼び出しや
+            <see cref="M:ObservableStateMachine.State`1.Lifetime(R3.Observable{R3.Unit})"/> の完了によって終了した時点で、指定した遷移先が実行される。
+            </remarks>
+            <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+        </member>
+        <member name="P:ObservableStateMachine.IStateHost`1.IsTransitionRequested">
+            <summary>
+            次に実行するステートが確定しているかどうかを返す。
+            </summary>
+            <remarks>
+            <para>
+            <see cref="M:ObservableStateMachine.IStateHost`1.ForceTransition``1"/> または <see cref="M:ObservableStateMachine.IStateHost`1.TryTransition``1"/> が成功すると <c>true</c> になり、
+            現在のステートが終了して遷移先の実行が始まる時点で <c>false</c> に戻る。
+            </para>
+            <para>
+            遷移を要求したのが自分自身か外部かを問わないため、外部からの遷移要求に応じるステートは、
+            <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> でこのプロパティを確認して <see cref="M:ObservableStateMachine.State`1.CompleteTick"/> を呼べばよい。
+            </para>
+            <para>
+            <see cref="M:ObservableStateMachine.IStateMachine`1.SetInitialState``1"/> で指定した初期ステートも遷移先として扱われるため、
+            指定してから実行を開始するまでは <c>true</c> になる。破棄済みの場合も例外は送出しない。
+            </para>
+            </remarks>
+        </member>
+        <member name="M:ObservableStateMachine.IStateHost`1.ForceTransition``1">
+            <summary>
+            遷移先の <see cref="M:ObservableStateMachine.State`1.CanBeTransition(`0)"/> を問わず、次のステートを指定する。
+            </summary>
+            <remarks>
+            すでに遷移先が指定されている場合は上書きする。現在のステートは終了させない。
+            </remarks>
+            <typeparam name="TState">遷移先のステートの型。</typeparam>
+            <exception cref="T:System.InvalidOperationException">ステートマシンが実行中でない場合、または遷移先が未登録の場合。</exception>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.IStateHost`1.ForceTransition(System.Type)">
+            <inheritdoc cref="M:ObservableStateMachine.IStateHost`1.ForceTransition``1"/>
+            <param name="stateType">遷移先のステートの型。</param>
+        </member>
+        <member name="M:ObservableStateMachine.IStateHost`1.TryTransition``1">
+            <summary>
+            遷移先の <see cref="M:ObservableStateMachine.State`1.CanBeTransition(`0)"/> が <c>true</c> の場合のみ、次のステートを指定する。
+            </summary>
+            <remarks>
+            成功した場合、すでに指定されている遷移先は上書きされる。拒否された場合は、指定済みの遷移先がそのまま残る。
+            どちらの場合も現在のステートは終了させない。
+            </remarks>
+            <typeparam name="TState">遷移先のステートの型。</typeparam>
+            <returns>遷移先を設定した場合は <c>true</c>、拒否された場合は <c>false</c>。</returns>
+            <exception cref="T:System.InvalidOperationException">ステートマシンが実行中でない場合、または遷移先が未登録の場合。</exception>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.IStateHost`1.TryTransition(System.Type)">
+            <inheritdoc cref="M:ObservableStateMachine.IStateHost`1.TryTransition``1"/>
+            <param name="stateType">遷移先のステートの型。</param>
+        </member>
+        <member name="T:ObservableStateMachine.IStateMachine`1">
+            <summary>
+            フレームごとの通知を <see cref="T:R3.Observable`1"/> として扱い、ステートを順に実行するステートマシン。
+            </summary>
+            <remarks>
+            <para>
+            このインターフェースはスレッドセーフではない。一つのインスタンスに対する操作は同一スレッドから行うこと。
+            </para>
+            <para>
+            実行中に <see cref="M:System.IDisposable.Dispose"/> または <see cref="M:System.IAsyncDisposable.DisposeAsync"/> を呼ぶと、
+            実行中のステートの <see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> を経てから、生成済みの全ステートが破棄される。
+            <see cref="M:System.IDisposable.Dispose"/> は破棄の完了を待たずに戻ることがあるため、
+            完了まで待つ必要がある場合は <see cref="M:System.IAsyncDisposable.DisposeAsync"/> を使うこと。
+            </para>
+            <para>
+            <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> の中で <see cref="M:System.IAsyncDisposable.DisposeAsync"/> の完了を同期的に待ってはならない。
+            破棄は <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> が戻るのを待つため、デッドロックする。
+            </para>
+            </remarks>
+            <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+        </member>
+        <member name="P:ObservableStateMachine.IStateMachine`1.CurrentStateType">
+            <summary>
+            現在実行中のステートの型を返す。実行中でない場合は <c>null</c>。
+            </summary>
+            <remarks>
+            <para>
+            返すのは <see cref="T:ObservableStateMachine.StateFactory`1"/> に登録した型であり、ファクトリが派生型のインスタンスを返した場合でも
+            インスタンスの実際の型ではなく登録時の型になる。そのため、返された型はそのまま
+            <see cref="M:ObservableStateMachine.IStateMachine`1.At(System.Type)"/> や <see cref="M:ObservableStateMachine.IStateHost`1.TryTransition(System.Type)"/> に渡せる。
+            </para>
+            <para>
+            遷移先のステートの <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> が呼ばれる直前に切り替わる。遷移を要求しただけでは変わらないため、
+            要求済みの遷移先の有無は <see cref="P:ObservableStateMachine.IStateHost`1.IsTransitionRequested"/> で確認すること。
+            </para>
+            <para>
+            <see cref="M:ObservableStateMachine.IStateMachine`1.SetInitialState``1"/> を呼んだだけでは <c>null</c> のままで、<see cref="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)"/> の終了時にも <c>null</c> へ戻る。
+            破棄済みでも例外は送出しない。
+            </para>
+            </remarks>
+        </member>
+        <member name="M:ObservableStateMachine.IStateMachine`1.Initialize">
+            <summary>
+            登録済みの全ステートを事前に生成する。呼び出しは任意で、未生成のステートは必要になった時点で生成される。
+            </summary>
+            <remarks>
+            ステートの生成と <see cref="M:ObservableStateMachine.State`1.OnInitialize(`0)"/> の実行タイミングを、
+            初回の遷移時から任意の時点へ前倒しするためのメソッド。
+            ロード画面などで事前に呼んでおくことで、ゲームプレイ中のステート生成を避けられる。
+            生成済みのステートは作り直さない。
+            </remarks>
+            <exception cref="T:System.InvalidOperationException">ステートマシンが実行中の場合。</exception>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.IStateMachine`1.SetInitialState``1">
+            <summary>
+            <see cref="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)"/> で最初に実行するステートを指定する。
+            </summary>
+            <remarks>
+            指定は一回の実行で消費される。<see cref="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)"/> の終了後に再度実行する場合は、改めて指定すること。
+            </remarks>
+            <typeparam name="TState">最初に実行するステートの型。</typeparam>
+            <exception cref="T:System.InvalidOperationException">ステートマシンが実行中の場合、または指定した型が未登録の場合。</exception>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.IStateMachine`1.At``1">
+            <summary>
+            指定した型のステートのインスタンスを取得する。未生成であればこの時点で生成する。
+            </summary>
+            <typeparam name="TState">取得するステートの型。</typeparam>
+            <returns>ステートのインスタンス。同じ型に対しては常に同じインスタンスを返す。</returns>
+            <exception cref="T:System.InvalidOperationException">指定した型が未登録の場合。</exception>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.IStateMachine`1.At(System.Type)">
+            <inheritdoc cref="M:ObservableStateMachine.IStateMachine`1.At``1"/>
+            <param name="stateType">取得するステートの型。</param>
+        </member>
+        <member name="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)">
+            <summary>
+            ステートマシンを開始し、遷移先がなくなるまで実行し続ける。
+            </summary>
+            <remarks>
+            <para>
+            各ステートは <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/>、<see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> の繰り返し、
+            <see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> の順に実行される。
+            <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> が正常に終わったステートでは、キャンセルや例外で終了する場合も
+            <see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> が呼ばれる。
+            </para>
+            <para>
+            「遷移先のステートがなくなったとき」「<paramref name="ct"/>、<see cref="M:ObservableStateMachine.IStateMachine`1.Cancel"/>、破棄によってキャンセルされたとき」
+            「ステート内で例外が送出されたとき」のいずれかで終了する。初期ステートが指定されていない場合は、何も実行せずに終了する。
+            </para>
+            <para>
+            キャンセルがステートの切り替わる合間に検出された場合は、<see cref="T:System.OperationCanceledException"/> を送出せずに終了する。
+            </para>
+            <para>
+            終了時にはいずれの経路でも実行状態が解除されるため、<see cref="M:ObservableStateMachine.IStateMachine`1.SetInitialState``1"/> で
+            初期ステートを指定し直せば、同じインスタンスで再度実行できる。
+            </para>
+            </remarks>
+            <param name="ct">ステートマシン全体を停止させるためのキャンセルトークン。</param>
+            <returns>ステートマシンの終了を表すタスク。ステートが送出した例外もこのタスクから伝播する。</returns>
+            <exception cref="T:System.InvalidOperationException">すでに実行中の場合。</exception>
+            <exception cref="T:System.OperationCanceledException">ステートの Tick を待っている間、または Tick 中にキャンセルされた場合。</exception>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.IStateMachine`1.Cancel">
+            <summary>
+            実行中のステートマシンにキャンセルを要求する。実行中でない場合は何もしない。
+            </summary>
+            <remarks>
+            <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> の中から呼んだ場合、<see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> は
+            <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> が戻ってから呼ばれる。
+            このメソッドは終了の完了を保証しないため、続けて次の実行を組み立てる場合は <see cref="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)"/> の完了を待つこと。
+            </remarks>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.IStateMachine`1.CaptureSnapshot(System.Int32)">
+            <summary>
+            現在の状態を、指定したフレームのスナップショットとして保存する。
+            </summary>
+            <remarks>
+            <para>
+            保存されるのは、実行中のステート、指定済みの遷移先、および <see cref="T:ObservableStateMachine.State`2"/> を継承したステートの値である。
+            コンテキストの値は利用者側で保存すること。
+            </para>
+            <para>
+            保持する数は <see cref="M:ObservableStateMachine.StateMachine.Create``1(``0,ObservableStateMachine.StateFactory{``0},R3.FrameProvider,System.Int32)"/> の <c>snapshotCapacity</c> で決まる。
+            同じフレームを再度保存すると上書きされ、<c>snapshotCapacity</c> の倍数だけ離れたフレームを保存した場合も、古い方は上書きされる。
+            </para>
+            <para>
+            保存場所はステートの生成時に確保済みのため、このメソッド自体はヒープを確保しない。
+            </para>
+            <para>
+            フレームの合間に呼ぶこと。実行中のステートの <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> などの中からは呼べない。
+            </para>
+            </remarks>
+            <param name="frame">保存するフレームの番号。0 以上で、利用者側で管理しているものを渡す。</param>
+            <exception cref="T:System.InvalidOperationException">ステートのコールバックの中から呼んだ場合、または <c>snapshotCapacity</c> が 0 の場合。</exception>
+            <exception cref="T:System.ArgumentOutOfRangeException"><paramref name="frame"/> が負の場合。</exception>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.IStateMachine`1.RestoreSnapshot(System.Int32)">
+            <summary>
+            指定したフレームで保存した状態へ戻す。
+            </summary>
+            <remarks>
+            <para>
+            実行中のステートの <see cref="M:ObservableStateMachine.State`1.OnDiscard(`0)"/>、
+            生成済みのすべてのステートの <see cref="M:ObservableStateMachine.State`2.RestoreState(`1)"/>、
+            復元先のステートの <see cref="M:ObservableStateMachine.State`1.OnResume(`0)"/> の順に呼ばれる。
+            遷移ではないため、<see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> と <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> は呼ばれない。
+            復元先が現在と同じステートの場合も同様である。
+            </para>
+            <para>
+            実行中に呼んだ場合、復元はこのメソッドが戻るまでに完了し、復元先のステートは次のフレームから Tick される。
+            コンテキストの値は、このメソッドを呼ぶ前に戻しておくこと。
+            </para>
+            <para>
+            その途中でステートが例外を送出した場合、ステートマシンは終了し、例外は <see cref="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)"/> の呼び出し元へ伝播する。
+            </para>
+            <para>
+            実行中でない場合は、値の書き戻しだけを行い、次に <see cref="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)"/> を呼んだ時点で復元先のステートから再開する。
+            逆に、実行していない時点のスナップショットを実行中に復元した場合は、<see cref="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)"/> が正常終了する。
+            </para>
+            <para>
+            <see cref="M:ObservableStateMachine.State`1.Lifetime(R3.Observable{R3.Unit})"/> は復元のたびに購読し直されるため、
+            経過時間や回数を数えるオペレーターは最初から数え直しになる。
+            </para>
+            <para>
+            復元しても、復元先より後のフレームのスナップショットは消えない。計算し直した場合は、保存し直して上書きすること。
+            </para>
+            </remarks>
+            <param name="frame">復元するフレームの番号。<see cref="M:ObservableStateMachine.IStateMachine`1.CaptureSnapshot(System.Int32)"/> に渡したものを指定する。</param>
+            <exception cref="T:System.InvalidOperationException">
+            指定したフレームのスナップショットがない場合や上書き済みの場合、ステートのコールバックの中から呼んだ場合、
+            ステートを開始したときと異なる <see cref="T:System.Threading.SynchronizationContext"/> から呼んだ場合、または <c>snapshotCapacity</c> が 0 の場合。
+            </exception>
+            <exception cref="T:System.ArgumentOutOfRangeException"><paramref name="frame"/> が負の場合。</exception>
+            <exception cref="T:System.ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+        </member>
+        <member name="T:ObservableStateMachine.ManualFrameProvider">
+            <summary>
+            <see cref="M:ObservableStateMachine.ManualFrameProvider.Advance"/> を呼んだときだけフレームを進める <see cref="T:R3.FrameProvider"/>。
+            </summary>
+            <remarks>
+            <para>
+            ロールバック後の再計算のように、実際の 1 フレームの間に何フレームも進めたい場合や、
+            固定間隔でシミュレーションを進めたい場合に使う。
+            </para>
+            <para>
+            処理は <see cref="M:ObservableStateMachine.ManualFrameProvider.Advance"/> の中で、登録された順に同期的に実行される。スレッドセーフではない。
+            </para>
+            </remarks>
+        </member>
+        <member name="M:ObservableStateMachine.ManualFrameProvider.GetFrameCount">
+            <summary>
+            これまでに進めたフレーム数を返す。
+            </summary>
+            <remarks>
+            ステートマシンを復元しても、この値は巻き戻らない。シミュレーション上のフレーム番号はコンテキストで管理すること。
+            </remarks>
+            <returns>フレーム数。</returns>
+        </member>
+        <member name="M:ObservableStateMachine.ManualFrameProvider.Register(R3.IFrameRunnerWorkItem)">
+            <summary>
+            毎フレーム実行する処理を登録する。登録した処理は、次の <see cref="M:ObservableStateMachine.ManualFrameProvider.Advance"/> から実行される。
+            </summary>
+            <param name="callback">登録する処理。</param>
+        </member>
+        <member name="M:ObservableStateMachine.ManualFrameProvider.Advance">
+            <summary>
+            フレームを一つ進める。
+            </summary>
+            <exception cref="T:System.InvalidOperationException">フレームを進めている途中で、再度呼び出した場合。</exception>
+        </member>
+        <member name="T:ObservableStateMachine.State`2">
+            <summary>
+            自身のメンバ変数の値を、スナップショットで保存、復元できるステートの基底クラス。
+            </summary>
+            <remarks>
+            <para>
+            保存する値を <typeparamref name="TSnapshot"/> に定義し、<see cref="M:ObservableStateMachine.State`2.CaptureState"/> で取り出し、<see cref="M:ObservableStateMachine.State`2.RestoreState(`1)"/> で書き戻す。
+            どちらもステートマシンの <see cref="M:ObservableStateMachine.IStateMachine`1.CaptureSnapshot(System.Int32)"/> と
+            <see cref="M:ObservableStateMachine.IStateMachine`1.RestoreSnapshot(System.Int32)"/> から呼ばれるため、直接呼ぶ必要はない。
+            </para>
+            <para>
+            <typeparamref name="TSnapshot"/> に含めなかったメンバ変数は、保存も復元もされない。
+            参照型を含めた場合に保存されるのは参照だけで、参照先の中身は保存されない。
+            </para>
+            <para>
+            滞在中かどうかに関係なく、生成済みのすべてのステートが対象になる。
+            そのため、クールダウンや使用回数のように、滞在をまたいで残る値も復元できる。
+            </para>
+            </remarks>
+            <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+            <typeparam name="TSnapshot">このステートで保存する値をまとめた構造体。</typeparam>
+        </member>
+        <member name="M:ObservableStateMachine.State`2.CaptureState">
+            <summary>
+            保存する値を取り出す。
+            </summary>
+            <remarks>
+            値を読み取るだけにし、遷移の要求や <see cref="M:ObservableStateMachine.State`1.CompleteTick"/> の呼び出しは行わないこと。
+            復元に備えて初期値を記録するため、<see cref="M:ObservableStateMachine.State`1.OnInitialize(`0)"/> の直後にも一度呼ばれる。
+            </remarks>
+            <returns>現在の値。</returns>
+        </member>
+        <member name="M:ObservableStateMachine.State`2.RestoreState(`1)">
+            <summary>
+            保存した値を書き戻す。
+            </summary>
+            <remarks>
+            <para>
+            滞在していないステートでも呼ばれるため、値を書き戻すだけにすること。
+            購読などのリソースは、<see cref="M:ObservableStateMachine.State`1.OnDiscard(`0)"/> と <see cref="M:ObservableStateMachine.State`1.OnResume(`0)"/> で扱う。
+            実行中の復元では、<see cref="M:ObservableStateMachine.State`1.OnDiscard(`0)"/> の後、<see cref="M:ObservableStateMachine.State`1.OnResume(`0)"/> の前に呼ばれる。
+            </para>
+            <para>
+            スナップショットの保存より後に生成されたステートには、生成直後の値が渡される。
+            </para>
+            </remarks>
+            <param name="snapshot">書き戻す値。</param>
+        </member>
+        <member name="T:ObservableStateMachine.State`1">
+            <summary>
+            ステートマシン上で一つの状態として動作する基底クラス。
+            </summary>
+            <remarks>
+            <para>
+            <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/>、<see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> の繰り返し、<see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> の順に呼ばれる。
+            <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> を呼ぶタイミングと期間は <see cref="M:ObservableStateMachine.State`1.Lifetime(R3.Observable{R3.Unit})"/> で、
+            基準となるフレームは <see cref="P:ObservableStateMachine.State`1.OverrideFrameProvider"/> で変更できる。
+            </para>
+            <para>
+            ステートは <see cref="M:ObservableStateMachine.State`1.CompleteTick"/> を呼ぶか、<see cref="M:ObservableStateMachine.State`1.Lifetime(R3.Observable{R3.Unit})"/> が返した Observable が完了すると終了する。
+            どちらも行わなければ、キャンセルされるまで <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> が呼ばれ続ける。
+            </para>
+            <para>
+            スナップショットの復元では、<see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> と <see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> の代わりに
+            <see cref="M:ObservableStateMachine.State`1.OnResume(`0)"/> と <see cref="M:ObservableStateMachine.State`1.OnDiscard(`0)"/> が呼ばれる。
+            </para>
+            <para>
+            インスタンスは遷移のたびに作り直されず、再利用される。滞在ごとの状態は <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> で初期化すること。
+            メンバ変数の値をスナップショットの対象にする場合は、<see cref="T:ObservableStateMachine.State`2"/> を継承すること。
+            </para>
+            </remarks>
+            <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+        </member>
+        <member name="F:ObservableStateMachine.State`1.stateMachine">
+            <summary>
+            自身を保持しているステートマシン。<see cref="M:ObservableStateMachine.State`1.OnInitialize(`0)"/> が呼ばれる前は <c>null</c>。
+            </summary>
+        </member>
+        <member name="P:ObservableStateMachine.State`1.IsCompletionRequested">
+            <summary>
+            今回の滞在中に <see cref="M:ObservableStateMachine.State`1.CompleteTick"/> が呼ばれたかどうかを返す。<see cref="M:ObservableStateMachine.State`1.Enter(`0)"/> のたびに <c>false</c> へ戻る。
+            </summary>
+        </member>
+        <member name="P:ObservableStateMachine.State`1.IsExecutingCallback">
+            <summary>
+            このステートのコールバックを実行している途中かどうかを返す。
+            </summary>
+        </member>
+        <member name="P:ObservableStateMachine.State`1.OverrideFrameProvider">
+            <summary>
+            このステートの Tick に使う <see cref="T:R3.FrameProvider"/>。<c>null</c> の場合はステートマシンに指定したものを使う。
+            </summary>
+            <remarks>
+            このステートへ遷移するたびに、<see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> の前に読み取られる。滞在中に値を変えても反映されない。
+            </remarks>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.CanBeTransition(`0)">
+            <summary>
+            このステートへ遷移してよいかを返す。
+            </summary>
+            <remarks>
+            <see cref="M:ObservableStateMachine.IStateHost`1.TryTransition``1"/> から遷移先の判定に使われる。
+            <see cref="M:ObservableStateMachine.IStateHost`1.ForceTransition``1"/> や初期ステートの指定では呼ばれない。
+            </remarks>
+            <param name="context">共有コンテキスト。</param>
+            <returns>遷移を許可する場合は <c>true</c>。既定では常に <c>true</c>。</returns>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.Lifetime(R3.Observable{R3.Unit})">
+            <summary>
+            <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> を呼ぶタイミングと、このステートの寿命を決める。
+            </summary>
+            <remarks>
+            <para>
+            返した Observable が値を流すたびに <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> が一度呼ばれ、完了するとステートが終了する。
+            例えば <c>ticks.Take(TimeSpan.FromSeconds(1))</c> を返すと、1 秒後に終了するステートになる。
+            </para>
+            <para>
+            このステートへ遷移するたびに <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> の前に呼ばれ、返した Observable は <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> の後に一度だけ購読される。
+            そのため、時間を扱うオペレーターの計測は <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> より後に始まる。
+            </para>
+            <para>
+            <c>ThrottleFirst</c> は最初の値を即座に流すため、<see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> の直後に最初の <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> が呼ばれる。
+            最初の <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> の前にも間隔を空けたい場合は <c>ThrottleLast</c> を使うこと。
+            </para>
+            <para>
+            オペレーターが内部で数えている時間や回数は、スナップショットに保存されない。
+            復元の対象にするステートでは、経過時間などを保存対象の変数で数え、<see cref="M:ObservableStateMachine.State`1.CompleteTick"/> で終了させること。
+            </para>
+            </remarks>
+            <param name="ticks">フレームごとに値を流す Observable。</param>
+            <returns><see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> の呼び出し元となる Observable。既定では <paramref name="ticks"/> をそのまま返す。</returns>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.OnInitialize(`0)">
+            <summary>
+            ステートのインスタンスが生成された直後に一度だけ呼ばれる。
+            </summary>
+            <param name="context">共有コンテキスト。</param>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.OnEnter(`0)">
+            <summary>
+            このステートの実行が始まるときに呼ばれる。
+            </summary>
+            <remarks>
+            ここで <see cref="M:ObservableStateMachine.State`1.CompleteTick"/> を呼ぶと、<see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> を一度も呼ばずに終了する。
+            このメソッドが例外を送出した場合、<see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> は呼ばれない。
+            </remarks>
+            <param name="context">共有コンテキスト。</param>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.OnTick(`0)">
+            <summary>
+            <see cref="M:ObservableStateMachine.State`1.Lifetime(R3.Observable{R3.Unit})"/> が返した Observable が値を流すたびに呼ばれる。既定では毎フレーム呼ばれる。
+            </summary>
+            <remarks>
+            このメソッドが例外を送出すると、<see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> を呼んだ後にステートマシンが終了し、
+            例外は <see cref="M:ObservableStateMachine.IStateMachine`1.RunAsync(System.Threading.CancellationToken)"/> の呼び出し元へ伝播する。
+            </remarks>
+            <param name="context">共有コンテキスト。</param>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.OnExit(`0)">
+            <summary>
+            このステートの実行が終わるときに呼ばれる。
+            </summary>
+            <remarks>
+            <para>
+            <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> が正常に終わっていれば、キャンセル、破棄、例外で終了する場合も必ず一度呼ばれる。
+            ただし、スナップショットの復元で打ち切られた場合は、代わりに <see cref="M:ObservableStateMachine.State`1.OnDiscard(`0)"/> が呼ばれる。
+            <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> で確保したリソースはここで解放すること。
+            </para>
+            <para>
+            キャンセルや例外による終了時にこのメソッドも例外を送出した場合は、元の例外を優先し、こちらの例外は握り潰される。
+            </para>
+            </remarks>
+            <param name="context">共有コンテキスト。</param>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.OnResume(`0)">
+            <summary>
+            スナップショットの復元によって、このステートの実行が再開するときに呼ばれる。
+            </summary>
+            <remarks>
+            <para>
+            <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> の代わりに呼ばれる。<see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> で確保しているリソースがあれば、ここで確保し直すこと。
+            コンテキストと <see cref="T:ObservableStateMachine.State`2"/> で保存した値はすでに復元されている前提のため、初期化してはならない。
+            </para>
+            <para>
+            以降の終了処理は通常と同じで、遷移やキャンセルで終了するときは <see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> が呼ばれる。
+            </para>
+            </remarks>
+            <param name="context">共有コンテキスト。</param>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.OnDiscard(`0)">
+            <summary>
+            スナップショットの復元によって、このステートの実行が打ち切られるときに呼ばれる。
+            </summary>
+            <remarks>
+            <see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> の代わりに呼ばれる。<see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> で解放しているリソースがあれば、ここでも解放すること。
+            メンバ変数は、<see cref="M:ObservableStateMachine.State`2.RestoreState(`1)"/> で書き戻される前の値のままである。
+            一方、コンテキストの値はすでに復元されている可能性があるため、変更してはならない。
+            </remarks>
+            <param name="context">共有コンテキスト。</param>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.OnDispose">
+            <summary>
+            ステートが破棄されるときに一度だけ呼ばれる。
+            </summary>
+            <remarks>
+            ステートマシンが実行中に破棄された場合でも、<see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> の後に呼ばれる。
+            一つのステートの失敗で他のステートの破棄が止まらないよう、
+            このメソッドが送出した例外はステートマシン側で握り潰される点に注意すること。
+            </remarks>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.CompleteTick">
+            <summary>
+            このステートを終了させる。遷移先が指定されていれば遷移し、なければステートマシンが終了する。
+            </summary>
+            <remarks>
+            <para>
+            <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> や <see cref="M:ObservableStateMachine.State`1.OnTick(`0)"/> の中で呼んだ場合、<see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> はそのメソッドが戻ってから呼ばれる。
+            そのため、続けて <see cref="M:ObservableStateMachine.IStateHost`1.TryTransition``1"/> を呼んでも遷移できる。
+            </para>
+            <para>
+            それ以外の場所、例えば入力の購読などから呼んだ場合は、このメソッドが戻る前に
+            <see cref="M:ObservableStateMachine.State`1.OnExit(`0)"/> や次のステートの <see cref="M:ObservableStateMachine.State`1.OnEnter(`0)"/> まで実行されることがある。遷移する場合は、先に遷移先を指定すること。
+            </para>
+            <para>
+            このステートの実行中でないときに呼んでも何も起こらない。
+            </para>
+            </remarks>
+            <exception cref="T:System.ObjectDisposedException">このステートが破棄済みの場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.WaitForTickAsync">
+            <summary>実行中の OnTick が戻るまで待つ。実行中でなければ即座に完了する。</summary>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.StopTicking">
+            <summary>復元のために Tick の購読を終わらせる。フレームの合間にだけ呼ぶこと。</summary>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.PrepareSnapshots(System.Int32)">
+            <summary>値の保存場所を確保し、初期値を記録する。生成直後に一度だけ呼ばれる。</summary>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.RestoreInitialSnapshot">
+            <summary>生成直後の値へ戻す。</summary>
+        </member>
+        <member name="M:ObservableStateMachine.State`1.Dispose">
+            <summary>
+            このステートを破棄し、<see cref="M:ObservableStateMachine.State`1.OnDispose"/> を呼ぶ。二度目以降の呼び出しは何もしない。
+            </summary>
+            <remarks>
+            通常はステートマシンの破棄時に呼ばれるため、直接呼ぶ必要はない。
+            </remarks>
+        </member>
+        <member name="T:ObservableStateMachine.StateFactory`1">
+            <summary>
+            ステートマシンが使用するステートの生成方法を登録するファクトリ。
+            </summary>
+            <remarks>
+            登録内容は <see cref="M:ObservableStateMachine.StateMachine.Create``1(``0,ObservableStateMachine.StateFactory{``0},R3.FrameProvider,System.Int32)"/> の時点でコピーされる。
+            生成後にこのインスタンスへ加えた変更は、既に生成されたステートマシンには影響しない。
+            </remarks>
+            <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+        </member>
+        <member name="M:ObservableStateMachine.StateFactory`1.Register``1(System.Func{``0})">
+            <summary>
+            ステートの生成方法を登録する。同じ型が登録済みの場合は例外になる。
+            </summary>
+            <remarks>
+            登録のキーには <typeparamref name="TState"/> が使われる。
+            デリゲート経由で生成するため、DIコンテナから解決したインスタンスを返すこともできる。
+            ただし、返したインスタンスはステートマシンの破棄時に一緒に破棄される。
+            既存の登録を意図的に差し替える場合は <see cref="M:ObservableStateMachine.StateFactory`1.Replace``1(System.Func{``0})"/> を使うこと。
+            </remarks>
+            <typeparam name="TState">登録するステートの型。</typeparam>
+            <param name="factory">ステートのインスタンスを返すデリゲート。ステートマシンごとに最大一度だけ呼ばれる。</param>
+            <exception cref="T:System.InvalidOperationException">同じ型が既に登録されている場合。</exception>
+        </member>
+        <member name="M:ObservableStateMachine.StateFactory`1.Replace``1(System.Func{``0})">
+            <summary>
+            ステートの生成方法を登録する。同じ型が登録済みであれば差し替える。
+            </summary>
+            <remarks>
+            未登録の型に対して呼んだ場合は、<see cref="M:ObservableStateMachine.StateFactory`1.Register``1(System.Func{``0})"/> と同じく単に登録される。
+            </remarks>
+            <typeparam name="TState">登録するステートの型。</typeparam>
+            <param name="factory">ステートのインスタンスを返すデリゲート。ステートマシンごとに最大一度だけ呼ばれる。</param>
+        </member>
+        <member name="T:ObservableStateMachine.StateMachine">
+            <summary>
+            <see cref="T:ObservableStateMachine.IStateMachine`1"/> のインスタンスを生成するエントリポイント。
+            </summary>
+        </member>
+        <member name="M:ObservableStateMachine.StateMachine.Create``1(``0,ObservableStateMachine.StateFactory{``0},R3.FrameProvider,System.Int32)">
+            <summary>
+            ステートマシンを生成する。
+            </summary>
+            <remarks>
+            <paramref name="factory"/> の登録内容はこの時点でコピーされるため、
+            生成後にファクトリを変更しても、返されたステートマシンには影響しない。
+            </remarks>
+            <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+            <param name="context">全ステートへ渡される共有コンテキスト。</param>
+            <param name="factory">使用するステートの生成方法を登録したファクトリ。</param>
+            <param name="frameProvider">
+            Tick の基準となるフレームを供給する <see cref="T:R3.FrameProvider"/>。Unity では <c>UnityFrameProvider.Update</c> などを指定する。
+            ステートごとに変更する場合は <see cref="P:ObservableStateMachine.State`1.OverrideFrameProvider"/> を使う。
+            </param>
+            <param name="snapshotCapacity">
+            保持するスナップショットの数。連続するフレームで保存する場合、直近のこの数だけ復元できる。
+            既定の 0 では保存場所を確保せず、スナップショットは使えない。
+            </param>
+            <returns>生成したステートマシン。使い終わったら破棄すること。</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException"><paramref name="snapshotCapacity"/> が負の場合。</exception>
+        </member>
+        <member name="T:ObservableStateMachine.StateMachine`1">
+            <summary>
+            <see cref="T:ObservableStateMachine.IStateMachine`1"/> の実装。
+            </summary>
+            <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+            <param name="context">全ステートへ渡される共有コンテキスト。</param>
+            <param name="factory">使用するステートの生成方法を登録したファクトリ。</param>
+            <param name="frameProvider">Tick の基準となるフレームを供給する <see cref="T:R3.FrameProvider"/>。</param>
+            <param name="snapshotCapacity">保持するスナップショットの数。</param>
+        </member>
+        <member name="M:ObservableStateMachine.StateMachine`1.#ctor(`0,ObservableStateMachine.StateFactory{`0},R3.FrameProvider,System.Int32)">
+            <summary>
+            <see cref="T:ObservableStateMachine.IStateMachine`1"/> の実装。
+            </summary>
+            <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+            <param name="context">全ステートへ渡される共有コンテキスト。</param>
+            <param name="factory">使用するステートの生成方法を登録したファクトリ。</param>
+            <param name="frameProvider">Tick の基準となるフレームを供給する <see cref="T:R3.FrameProvider"/>。</param>
+            <param name="snapshotCapacity">保持するスナップショットの数。</param>
+        </member>
+        <member name="T:ObservableStateMachine.StateMachine`1.SnapshotSlot">
+            <summary>あるフレームで、ステートマシンがどのステートにいたかの記録。値は各ステートが同じ番号の場所に保存する。</summary>
+        </member>
+        <member name="M:ObservableStateMachine.StateMachine`1.RunStateAsync(ObservableStateMachine.State{`0},System.Boolean,System.Threading.CancellationToken)">
+            <summary>
+            一つのステートを、Enter から Exit まで実行する。
+            </summary>
+            <param name="current">実行するステート。</param>
+            <param name="isRestore">スナップショットの復元による再開かどうか。</param>
+            <param name="ct">ステートマシン全体の停止を表すキャンセルトークン。</param>
+        </member>
+        <member name="M:ObservableStateMachine.StateMachine`1.Dispose">
+            <summary>
+            キャンセルを要求し、全ステートを破棄する。
+            </summary>
+            <remarks>
+            実行中の場合、ステートの破棄は <see cref="M:ObservableStateMachine.StateMachine`1.RunAsync(System.Threading.CancellationToken)"/> が巻き戻ってから行われるため、
+            このメソッドが戻った時点では終わっていないことがある。破棄の完了まで待つには <see cref="M:ObservableStateMachine.StateMachine`1.DisposeAsync"/> を使う。
+            </remarks>
+        </member>
+        <member name="M:ObservableStateMachine.StateMachine`1.DisposeAsync">
+            <summary>
+            キャンセルを要求し、実行中のステートの巻き戻りと、全ステートの破棄が終わるまで待つ。
+            </summary>
+            <remarks>
+            先に <see cref="M:ObservableStateMachine.StateMachine`1.Dispose"/> が呼ばれている場合も、巻き戻りの途中であればその完了を待つ。
+            </remarks>
+        </member>
+    </members>
+</doc>
