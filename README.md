@@ -171,6 +171,66 @@ if (subStateMachine.CurrentStateType == typeof(FooState))
 
 値が切り替わるのは遷移先の実行が始まる時点で、`TryTransition` / `ForceTransition` を呼んだだけでは変わりません。`SetInitialState` を呼んだだけでは `null` のままで、`RunAsync` の終了時にも `null` に戻ります。破棄済みでも例外は送出しません。
 
+### OnTickの間隔とStateの寿命を決める（Lifetime）
+
+`OnTick` は、既定では毎フレーム呼ばれます。`Lifetime` をオーバーライドすると、`OnTick` を呼ぶ間隔や条件、Stateが終了するタイミングを、State自身がR3のオペレーターで決められます。
+
+引数の `ticks` はフレームごとに値を流すObservableです。返したObservableが**値を流すたびに `OnTick` が呼ばれ、完了するとStateが終了**します。
+
+```cs
+// 1秒間隔でOnTickを呼び、10秒後に終了するState
+class PoisonState : State<Foo>
+{
+	protected override Observable<Unit> Lifetime(Observable<Unit> ticks)
+		=> ticks.ThrottleFirst(TimeSpan.FromSeconds(1)).Take(TimeSpan.FromSeconds(10));
+
+	// 終了後の遷移先は、先に指定しておく
+	protected override void OnEnter(Foo context) => stateMachine?.ForceTransition<BarState>();
+
+	protected override void OnTick(Foo context) => Console.WriteLine("毒のダメージ");
+}
+```
+
+よく使う組み合わせは次のとおりです。
+
+| 返すObservable | 動作 |
+|---|---|
+| `ticks` | 毎フレーム `OnTick` を呼ぶ（既定） |
+| `ticks.Take(60)` | `OnTick` を60回呼んだら終了する |
+| `ticks.Take(TimeSpan.FromSeconds(3))` | 3秒後に終了する |
+| `ticks.ThrottleFirst(TimeSpan.FromSeconds(1))` | 開始直後に一度呼び、以降は1秒以上の間隔を空けて呼ぶ |
+| `ticks.ThrottleLast(TimeSpan.FromSeconds(1))` | 1秒待ってから、1秒間隔で呼ぶ |
+| `ticks.Where(_ => !isPaused)` | 条件を満たすフレームだけ呼ぶ |
+
+`Lifetime` は、そのStateに遷移するたびに `OnEnter` の前に呼ばれ、返したObservableは `OnEnter` のあとに購読されます。そのため、時間の計測は毎回最初から始まります。
+
+`Lifetime` をオーバーライドしていても、`CompleteTick()` で途中で終了させることができます。
+
+`Take` や `ThrottleFirst` などに時間を指定した場合は、R3の既定の `TimeProvider` が使われます。R3.Unityを導入したUnityではメインスレッドで動作しますが、それ以外の環境では別のスレッドで完了することがあります。その場合は、`Take(60)` のように回数で指定するか、同じスレッドで動作する `TimeProvider` を引数に渡してください。
+
+### フレームの供給元をStateごとに変える（OverrideFrameProvider）
+
+`OnTick` の基準となるフレームは、`StateMachine.Create()` に渡した `FrameProvider` で決まります。特定のStateだけ別のタイミングで動かしたい場合は、`OverrideFrameProvider` をオーバーライドします。
+
+例えばUnityで、全体は `Update` で動かし、物理演算を扱うStateだけを `FixedUpdate` で動かす場合は、次のようになります。
+
+```cs
+class KnockbackState : State<Foo>
+{
+	// このStateのOnTickだけ、FixedUpdateのタイミングで呼ばれる
+	protected override FrameProvider? OverrideFrameProvider => UnityFrameProvider.FixedUpdate;
+
+	protected override void OnTick(Foo context)
+	{
+		// Rigidbodyの操作など
+	}
+}
+```
+
+`null` を返すと、`StateMachine.Create()` に渡したものが使われます（既定）。値は、そのStateに遷移するたびに `OnEnter` の前に読み取られます。Stateの実行中に値を変えても、次に遷移してくるまでは反映されません。
+
+`OverrideFrameProvider` は「どのフレームを基準にするか」、`Lifetime` は「そのフレームのうち、いつ `OnTick` を呼び、いつ終わるか」を決めます。両方を同時に使うこともできます。
+
 ### Stateの生成タイミング
 
 Stateのインスタンスは、初期Stateや遷移先として初めて指定された時点で生成され、`OnInitialize` が呼ばれます。特に何もしなくてもこの遅延生成で動作します。
@@ -232,67 +292,140 @@ await using var stateMachine = StateMachine.Create(context, factory, frameProvid
 
 ### スナップショットとロールバック
 
-ある時点の状態を保存しておき、あとからその時点へ戻すことができます。ロールバック方式のネットワーク対戦や、巻き戻し、リプレイなどに利用できます。
+あるフレームの状態を保存しておき、あとからそのフレームへ戻すことができます。ロールバック方式のネットワーク対戦や、巻き戻し、リプレイなどに利用できます。
 
-`CaptureSnapshot()` が保存するのは「どのStateにいるか」と「指定済みの遷移先」だけです。**座標や経過時間などの値はコンテキストに置き、スナップショットと一緒に利用者側で保存してください。** Stateのメンバ変数は保存されません。
+#### 保存する値を決める
 
-次の例では、値を一つの構造体にまとめることで、代入だけで保存と復元ができるようにしています。
+どの値を保存するかは、Stateごとに構造体で定義します。`State<TContext>` の代わりに `State<TContext, TSnapshot>` を継承し、`CaptureState` で値を取り出し、`RestoreState` で書き戻します。
 
 ```cs
-struct World
+class DashState : State<Player, DashState.StateSnapshot>
 {
-	public int Position;
-	public int Elapsed;
-}
-
-class Game
-{
-	public World World;
-	public int Input;
-}
-
-class DashState : State<Game>
-{
-	protected override void OnEnter(Game game) => game.World.Elapsed = 0;
-
-	protected override void OnTick(Game game)
+	// 保存したい値だけを定義する
+	public struct StateSnapshot
 	{
-		game.World.Position += game.Input;
+		public int Elapsed;
+	}
 
-		// 経過フレームもコンテキストで数える
-		if (++game.World.Elapsed >= 30)
+	int elapsed;
+
+	protected override StateSnapshot CaptureState() => new StateSnapshot { Elapsed = elapsed };
+	protected override void RestoreState(StateSnapshot snapshot) => elapsed = snapshot.Elapsed;
+
+	protected override void OnEnter(Player player) => elapsed = 0;
+
+	protected override void OnTick(Player player)
+	{
+		player.X += 0.1f;
+
+		// 30フレームで終了する
+		if (++elapsed >= 30)
 		{
+			stateMachine?.ForceTransition<IdleState>();
 			CompleteTick();
 		}
 	}
 }
+
+// 保存する値がないStateは、State<TContext>のままでよい
+class IdleState : State<Player>
+{
+	protected override void OnTick(Player player)
+	{
+		if (player.DashPressed)
+		{
+			stateMachine?.ForceTransition<DashState>();
+			CompleteTick();
+		}
+	}
+}
+
+class Player
+{
+	public float X;
+	public bool DashPressed;
+}
 ```
 
-1フレームの間に何度も計算し直せるように、フレームの供給元には `ManualFrameProvider` を使います。`Advance()` を呼ぶたびに、ステートマシンが1フレーム進みます。
+構造体に含めなかったメンバ変数は、保存も復元もされません。メンバ変数を増やしたときは、構造体への追加を忘れないでください。`List<T>` などの参照型を含めた場合に保存されるのは参照だけで、中身は保存されません。
+
+#### 保存と復元
+
+`StateMachine.Create()` の `snapshotCapacity` に、保持するフレーム数を指定します。あとは `CaptureSnapshot(frame)` で保存し、`RestoreSnapshot(frame)` で戻します。
+
+次の表の値がステートマシンの内部に保存されます。**コンテキストの値は含まれないため、利用者側で保存してください。**
+
+| 値 | 保存するのは |
+|---|---|
+| 実行中のStateと、指定済みの遷移先 | ステートマシン（自動） |
+| `TSnapshot` に定義した、生成済みの全Stateの値 | ステートマシン（自動） |
+| コンテキストの値 | 利用者 |
+
+保存と復元は、State自身ではなく、**ステートマシンを動かしている側**が行います。次の例は、Rキーを押している間だけ時間が巻き戻るUnityのコンポーネントです。
 
 ```cs
-var frames = new ManualFrameProvider();
-var stateMachine = StateMachine.Create(game, factory, frames);
-stateMachine.SetInitialState<DashState>();
-var run = stateMachine.RunAsync(ct);
+public class PlayerController : MonoBehaviour
+{
+	const int Capacity = 600;
 
-// 保存する
-var savedWorld = game.World;
-var savedMachine = stateMachine.CaptureSnapshot();
+	readonly Player player = new Player();
+	readonly float[] positions = new float[Capacity];
 
-// 予測した入力で進める
-game.Input = predictedInput;
-frames.Advance();
+	// Advance() を呼んだときだけ、1フレーム進む
+	readonly ManualFrameProvider frames = new ManualFrameProvider();
+	IStateMachine<Player> stateMachine;
+	int frame;
+	int oldestFrame;
 
-// 予測が外れていたら、保存した時点へ戻して正しい入力で計算し直す
-game.World = savedWorld;
-stateMachine.RestoreSnapshot(savedMachine);
+	void Start()
+	{
+		var factory = new StateFactory<Player>();
+		factory.Register(() => new IdleState());
+		factory.Register(() => new DashState());
 
-game.Input = actualInput;
-frames.Advance();
+		stateMachine = StateMachine.Create(player, factory, frames, snapshotCapacity: Capacity);
+		stateMachine.SetInitialState<IdleState>();
+		_ = stateMachine.RunAsync();
+	}
+
+	void FixedUpdate()
+	{
+		if (Input.GetKey(KeyCode.R)) { Rewind(); } else { Step(); }
+		transform.position = new Vector3(player.X, 0, 0);
+	}
+
+	void Step()
+	{
+		// 進める前の状態を保存する
+		positions[frame % Capacity] = player.X;
+		stateMachine.CaptureSnapshot(frame);
+
+		player.DashPressed = Input.GetKey(KeyCode.Space);
+		frames.Advance();
+
+		frame++;
+		oldestFrame = Math.Max(oldestFrame, frame - Capacity);
+	}
+
+	void Rewind()
+	{
+		if (frame == oldestFrame) { return; }
+
+		// 1フレーム前の状態へ戻す
+		frame--;
+		player.X = positions[frame % Capacity];
+		stateMachine.RestoreSnapshot(frame);
+	}
+
+	void OnDestroy() => stateMachine.Dispose();
+}
 ```
 
-復元は遷移ではないため、`OnEnter` と `OnExit` は呼ばれません。代わりに、復元先のStateでは `OnRestore` が、打ち切られるStateでは `OnDiscard` が呼ばれます。`OnEnter` で購読などのリソースを確保しているStateでは、`OnRestore` で確保し直し、`OnDiscard` で解放してください。
+ロールバックの場合は、過去のフレームへ戻したあと、正しい入力で現在のフレームまで `CaptureSnapshot` と `Advance` を繰り返します。同じフレームを保存し直すと、前の値は上書きされます。`Advance()` は、実際の1フレームの間に何度でも呼べます。
+
+#### 復元時に呼ばれるメソッド
+
+復元は遷移ではないため、`OnEnter` と `OnExit` は呼ばれません。代わりに、打ち切られるStateでは `OnDiscard` が、復元先のStateでは `OnRestore` が呼ばれます。`OnEnter` で購読などのリソースを確保しているStateでは、`OnDiscard` で解放し、`OnRestore` で確保し直してください。
 
 ```cs
 protected override void OnEnter(Foo context) => Subscribe();
@@ -302,12 +435,17 @@ protected override void OnExit(Foo context) => subscription?.Dispose();
 protected override void OnDiscard(Foo context) => subscription?.Dispose();
 ```
 
-利用時は、次の点に注意してください。
+`RestoreState` による値の復元は、`OnDiscard` と `OnRestore` より先に行われます。
 
-- 保存と復元は、フレームの合間に呼んでください。`OnTick` など、実行中のStateのコールバックの中から呼ぶと例外になります。
+#### 注意点
+
+- 保存と復元は、フレームの合間に呼んでください。`OnTick` など、Stateのコールバックの中から呼ぶと例外になります。
 - 復元は、Stateを開始したときと同じ `SynchronizationContext` から呼んでください。Unityであればメインスレッドから呼べば問題ありません。
-- `Lifetime` をオーバーライドしている場合、`Take` や `ThrottleFirst` などのオペレーターが内部で数えている時間や回数は復元できず、最初から数え直しになります。復元するStateでは、上の例のようにコンテキストで数えてください。
-- `RunAsync` の終了後に復元した場合は、もう一度 `RunAsync` を呼ぶと復元先のStateから再開します。
+- 復元できるのは、`snapshotCapacity` に指定した数のフレームまでです。上書きされたフレームを復元しようとすると例外になります。
+- `Lifetime` の `Take` や `ThrottleFirst` などが内部で数えている時間や回数は復元できず、最初から数え直しになります。復元するStateでは、上の例のように、保存対象のメンバ変数で数えてください。
+- `OverrideFrameProvider` で別の `FrameProvider` を指定したStateは、`ManualFrameProvider.Advance()` では進みません。ロールバックするStateでは指定しないでください。
+- 計算し直した結果を一致させるため、時間は固定の幅で進めてください。`Time.deltaTime` や乱数は `OnTick` で直接読まず、記録した値をコンテキスト経由で渡してください。
+- `CaptureSnapshot` はヒープを確保しませんが、`RestoreSnapshot` はフレームの購読を作り直すためにヒープを確保します。
 
 ### スレッド安全性
 
@@ -352,6 +490,42 @@ public class Sample : MonoBehaviour
 	}
 }
 ```
+
+## なぜObservableなのか？
+
+### 親主導のStateMachineが抱える問題
+
+広く知られているStateMachineの多くは、親であるStateMachineが、子であるStateを制御する設計になっています。Enter、Tick、Exitなどの処理は、すべて親が同期的に呼び出します。
+
+そのため、**自身の処理が呼ばれるタイミングや条件を、子であるStateが制御できない**という問題があります。
+
+私はこの問題を解決するために、非同期処理と組み合わせた[AsyncStateMachine](https://github.com/HyogaFukuno/AsyncStateMachine)を開発しました。主観ではありますが、非常によくできた設計だと自負しています。しかし、非同期であるがゆえにできないこともありました。
+
+### 非同期では解決できなかったこと
+
+その一つが、**状態の復元**です。
+
+よくある同期的なStateMachineでは、フレームごとの状態をスナップショットとして保存しておき、あとからそのフレームの状態に戻して再開できます。いわゆるロールバックです。
+
+しかし、AsyncStateMachineはこれに対応していません。C#のasync/awaitには、処理がどこまで進んだかを保存し、その途中から再開する手段が用意されていないためです。これは言語仕様による制約なので、ライブラリ側では解決できません。詳細は、AsyncStateMachineのREADMEの[本ライブラリで解決できない問題](https://github.com/HyogaFukuno/AsyncStateMachine#本ライブラリで解決できない問題)でも説明しています。
+
+### 子主導のまま、Tickベースにする
+
+ObservableStateMachineは、親ではなく**子が主導する**という設計方針はそのままに、Tickベース、つまり `OnTick` が同期的に呼ばれることを前提としています。
+
+`OnTick` が呼ばれる基準は `FrameProvider` で決まるため、同期的なStateMachineと同じ感覚で処理を書けます。そのうえで、次のことはState自身が決めます。
+
+- どのフレームを基準に動くか（`OverrideFrameProvider`）
+- どの間隔や条件で `OnTick` を呼ぶか（`Lifetime`）
+- いつ終了するか（`Lifetime`、`CompleteTick`）
+
+これを支えているのがR3のObservableです。フレームを「値が流れてくるもの」として子に渡すことで、それをどう受け取り、いつ終えるかを子が自由に決められます。
+
+また、`OnTick` は呼ばれるたびに最後まで実行されるため、`await` のように途中で止まっている処理がありません。進み具合がメンバ変数の値として表れるので、保存と復元ができます。どの値を保存するかも、State自身が構造体で定義します。
+
+保存と復元の実行は、原則としてState内からは行えません。ステートマシンを動かしている側が、フレームの合間に `CaptureSnapshot` と `RestoreSnapshot` を呼び出します。
+
+つまりObservableStateMachineは、**同期ベースの利点と、子主導の設計を組み合わせたStateMachine**です。
 
 ## ライセンス
 
