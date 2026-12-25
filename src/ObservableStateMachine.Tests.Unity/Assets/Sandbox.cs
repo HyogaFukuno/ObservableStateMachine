@@ -68,8 +68,18 @@ public class Sandbox : MonoBehaviour
         stateMachine.Initialize();
         stateMachine.SetInitialState<DummyState>();
 
-        await stateMachine.RunAsync(destroyCancellationToken);
-
-        Debug.Log("Closed");
+        try
+        {
+            await stateMachine.RunAsync(destroyCancellationToken);
+            Debug.Log("Closed");
+        }
+        catch (OperationCanceledException)
+        {
+            // 再生停止やオブジェクトの破棄による終了
+        }
+        finally
+        {
+            stateMachine.Dispose();
+        }
     }
 }
