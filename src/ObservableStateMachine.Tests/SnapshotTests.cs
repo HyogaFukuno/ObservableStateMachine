@@ -13,8 +13,8 @@ public class SnapshotTests
 
         f.Machine.RestoreSnapshot(0);
 
-        // EnterとExitの代わりに、RestoreとDiscardが呼ばれる。
-        Assert.Equal(["StateA.Enter", "StateA.Exit", "StateB.Enter", "StateB.Discard", "StateA.Restore"], f.Calls);
+        // EnterとExitの代わりに、ResumeとDiscardが呼ばれる。
+        Assert.Equal(["StateA.Enter", "StateA.Exit", "StateB.Enter", "StateB.Discard", "StateA.Resume"], f.Calls);
         Assert.Equal(typeof(StateA), f.Machine.CurrentStateType);
         Assert.False(f.Machine.IsTransitionRequested);
 
@@ -66,7 +66,7 @@ public class SnapshotTests
         f.Machine.Cancel();
 
         await StateMachineFixture.AssertCanceled(run);
-        Assert.Equal(["StateA.Enter", "StateA.Discard", "StateA.Restore", "StateA.Exit"], f.Calls);
+        Assert.Equal(["StateA.Enter", "StateA.Discard", "StateA.Resume", "StateA.Exit"], f.Calls);
     }
 
     [Fact]
@@ -88,7 +88,7 @@ public class SnapshotTests
         f.Machine.RestoreSnapshot(1);
 
         _ = f.Run();
-        Assert.Equal("StateA.Restore", f.Calls.Last());
+        Assert.Equal("StateA.Resume", f.Calls.Last());
         Assert.Equal(typeof(StateA), f.Machine.CurrentStateType);
         f.A.Complete();
         Assert.Equal(typeof(StateB), f.Machine.CurrentStateType);
@@ -132,7 +132,7 @@ public class SnapshotTests
     [InlineData("Enter")]
     [InlineData("Tick")]
     [InlineData("Exit")]
-    [InlineData("Restore")]
+    [InlineData("Resume")]
     [InlineData("Discard")]
     [InlineData("Lifetime")]
     public void コールバックの中からは保存も復元もできない(string callback)
@@ -151,13 +151,13 @@ public class SnapshotTests
             case "Enter": f.A.Entering = TrySnapshot; break;
             case "Tick": f.A.Ticking = TrySnapshot; break;
             case "Exit": f.A.Exiting = TrySnapshot; break;
-            case "Restore": f.A.Restoring = TrySnapshot; break;
+            case "Resume": f.A.Resuming = TrySnapshot; break;
             case "Discard": f.A.Discarding = TrySnapshot; break;
             case "Lifetime": f.A.LifetimeOverride = ticks => { TrySnapshot(); return ticks; }; break;
         }
 
         _ = f.Run();
-        if (callback is "Restore" or "Discard")
+        if (callback is "Resume" or "Discard")
         {
             f.Machine.CaptureSnapshot(2);
             f.Machine.RestoreSnapshot(2);
@@ -253,10 +253,10 @@ public class SnapshotTests
     }
 
     [Fact]
-    public async Task OnRestoreとOnDiscardの例外はRunAsyncへ届く()
+    public async Task OnResumeとOnDiscardの例外はRunAsyncへ届く()
     {
         var restore = new StateMachineFixture();
-        restore.A.Restoring = static () => throw new InvalidDataException("restore");
+        restore.A.Resuming = static () => throw new InvalidDataException("restore");
         var restoreRun = restore.Run();
         restore.Machine.CaptureSnapshot(0);
         restore.Machine.RestoreSnapshot(0);

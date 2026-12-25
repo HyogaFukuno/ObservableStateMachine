@@ -157,8 +157,9 @@ public interface IStateMachine<TContext> : IStateHost<TContext>, IDisposable, IA
     /// </summary>
     /// <remarks>
     /// <para>
-    /// 最初に、生成済みのすべてのステートへ <see cref="State{TContext, TSnapshot}.RestoreState"/> で値を書き戻す。
-    /// 続いて、実行中のステートでは <see cref="State{TContext}.OnDiscard"/> が、復元先のステートでは <see cref="State{TContext}.OnRestore"/> が呼ばれる。
+    /// 実行中のステートの <see cref="State{TContext}.OnDiscard"/>、
+    /// 生成済みのすべてのステートの <see cref="State{TContext, TSnapshot}.RestoreState"/>、
+    /// 復元先のステートの <see cref="State{TContext}.OnResume"/> の順に呼ばれる。
     /// 遷移ではないため、<see cref="State{TContext}.OnExit"/> と <see cref="State{TContext}.OnEnter"/> は呼ばれない。
     /// 復元先が現在と同じステートの場合も同様である。
     /// </para>
@@ -167,7 +168,10 @@ public interface IStateMachine<TContext> : IStateHost<TContext>, IDisposable, IA
     /// コンテキストの値は、このメソッドを呼ぶ前に戻しておくこと。
     /// </para>
     /// <para>
-    /// 実行中でない場合は、次に <see cref="RunAsync"/> を呼んだ時点で復元先のステートから再開する。
+    /// その途中でステートが例外を送出した場合、ステートマシンは終了し、例外は <see cref="RunAsync"/> の呼び出し元へ伝播する。
+    /// </para>
+    /// <para>
+    /// 実行中でない場合は、値の書き戻しだけを行い、次に <see cref="RunAsync"/> を呼んだ時点で復元先のステートから再開する。
     /// 逆に、実行していない時点のスナップショットを実行中に復元した場合は、<see cref="RunAsync"/> が正常終了する。
     /// </para>
     /// <para>

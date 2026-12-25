@@ -91,6 +91,9 @@ internal sealed class StateMachine<TContext>(TContext context,
     Type? restoredNextStateType;
     // 実行中のステートを、Exit ではなく Discard で打ち切ることを表す。
     bool discardRequested;
+    // Discard の後に書き戻す値の保存場所と、そこに値があるステートの数。
+    int restoreIndex;
+    int restoreStateCount;
     bool stopRequested;
     // 各ステートの値を保存、復元している途中であることを表す。
     bool processingSnapshot;
@@ -345,7 +348,7 @@ internal sealed class StateMachine<TContext>(TContext context,
 
         var stateTickObservable = current.Build(stateTicks);
 
-        if (isRestore) { current.Restore(context); } else { current.Enter(context); }
+        if (isRestore) { current.Resume(context); } else { current.Enter(context); }
 
         ExceptionDispatchInfo? error = null;
         try
@@ -375,6 +378,7 @@ internal sealed class StateMachine<TContext>(TContext context,
         {
             discardRequested = false;
             current.Discard(context);
+            RestoreValues(restoreIndex, restoreStateCount);
             return;
         }
 
@@ -440,18 +444,8 @@ internal sealed class StateMachine<TContext>(TContext context,
             throw new InvalidOperationException("RestoreSnapshot must be called on the same SynchronizationContext as the running state.");
         }
 
-        processingSnapshot = true;
-        try
-        {
-            for (var i = 0; i < createdStates.Count; i++)
-            {
-                if (i < slot.StateCount) { createdStates[i].RestoreSnapshot(index); } else { createdStates[i].RestoreInitialSnapshot(); }
-            }
-        }
-        finally
-        {
-            processingSnapshot = false;
-        }
+        // 実行中の場合は、今の値のまま Discard できるように、Discard の後で値を書き戻す。
+        if (running == null) { RestoreValues(index, slot.StateCount); }
 
         ClearRestore();
         if (slot.Current != null)
@@ -473,7 +467,25 @@ internal sealed class StateMachine<TContext>(TContext context,
         // 購読を終わらせると、RunAsync の続きがこの呼び出しの中で実行され、復元先の Tick を待つところまで進む。
         stopRequested = slot.Current == null;
         discardRequested = true;
+        restoreIndex = index;
+        restoreStateCount = slot.StateCount;
         running.StopTicking();
+    }
+
+    void RestoreValues(int index, int stateCount)
+    {
+        processingSnapshot = true;
+        try
+        {
+            for (var i = 0; i < createdStates.Count; i++)
+            {
+                if (i < stateCount) { createdStates[i].RestoreSnapshot(index); } else { createdStates[i].RestoreInitialSnapshot(); }
+            }
+        }
+        finally
+        {
+            processingSnapshot = false;
+        }
     }
 
     int GetSnapshotIndex(int frame)

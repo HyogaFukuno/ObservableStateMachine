@@ -42,7 +42,8 @@ public abstract class State<TContext, TSnapshot> : State<TContext> where TSnapsh
     /// <remarks>
     /// <para>
     /// 滞在していないステートでも呼ばれるため、値を書き戻すだけにすること。
-    /// 購読などのリソースは、<see cref="State{TContext}.OnRestore"/> と <see cref="State{TContext}.OnDiscard"/> で扱う。
+    /// 購読などのリソースは、<see cref="State{TContext}.OnDiscard"/> と <see cref="State{TContext}.OnResume"/> で扱う。
+    /// 実行中の復元では、<see cref="State{TContext}.OnDiscard"/> の後、<see cref="State{TContext}.OnResume"/> の前に呼ばれる。
     /// </para>
     /// <para>
     /// スナップショットの保存より後に生成されたステートには、生成直後の値が渡される。
