@@ -218,7 +218,7 @@ class PoisonState : State<Foo>
 class KnockbackState : State<Foo>
 {
 	// このStateのOnTickだけ、FixedUpdateのタイミングで呼ばれる
-	protected override FrameProvider? OverrideFrameProvider => UnityFrameProvider.FixedUpdate;
+	protected override FrameProvider OverrideFrameProvider => UnityFrameProvider.FixedUpdate;
 
 	protected override void OnTick(Foo context)
 	{
@@ -361,9 +361,14 @@ class Player
 | `TSnapshot` に定義した、生成済みの全Stateの値 | ステートマシン（自動） |
 | コンテキストの値 | 利用者 |
 
-保存と復元は、State自身ではなく、**ステートマシンを動かしている側**が行います。次の例は、Rキーを押している間だけ時間が巻き戻るUnityのコンポーネントです。
+保存と復元は、State自身ではなく、**ステートマシンを動かしている側**が行います。次の例は、Rキーを押している間だけ時間が巻き戻るUnityのコンポーネントです。キー入力にはInput Systemを使っています。
 
 ```cs
+using System;
+using ObservableStateMachine;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
 public class PlayerController : MonoBehaviour
 {
 	const int Capacity = 600;
@@ -390,7 +395,7 @@ public class PlayerController : MonoBehaviour
 
 	void FixedUpdate()
 	{
-		if (Input.GetKey(KeyCode.R)) { Rewind(); } else { Step(); }
+		if (Keyboard.current.rKey.isPressed) { Rewind(); } else { Step(); }
 		transform.position = new Vector3(player.X, 0, 0);
 	}
 
@@ -400,7 +405,7 @@ public class PlayerController : MonoBehaviour
 		positions[frame % Capacity] = player.X;
 		stateMachine.CaptureSnapshot(frame);
 
-		player.DashPressed = Input.GetKey(KeyCode.Space);
+		player.DashPressed = Keyboard.current.spaceKey.isPressed;
 		frames.Advance();
 
 		frame++;
@@ -453,7 +458,7 @@ protected override void OnDiscard(Foo context) => subscription?.Dispose();
 - `Lifetime` の `Take` や `ThrottleFirst` などが内部で数えている時間や回数は復元できず、最初から数え直しになります。復元するStateでは、上の例のように、保存対象のメンバ変数で数えてください。
 - `OverrideFrameProvider` で別の `FrameProvider` を指定したStateは、`ManualFrameProvider.Advance()` では進みません。ロールバックするStateでは指定しないでください。
 - 計算し直した結果を一致させるため、時間は固定の幅で進めてください。`Time.deltaTime` や乱数は `OnTick` で直接読まず、記録した値をコンテキスト経由で渡してください。
-- `CaptureSnapshot` はヒープを確保しませんが、`RestoreSnapshot` はフレームの購読を作り直すためにヒープを確保します。
+- `CaptureSnapshot` はヒープを確保しませんが、`RestoreSnapshot` はフレームの購読を作り直すためにヒープを確保します。Unity EditorでR3のObservable Trackerのスタックトレース記録を有効にしていると、この確保が大幅に増えるため、計測するときは無効にしてください。
 
 ### スレッド安全性
 
