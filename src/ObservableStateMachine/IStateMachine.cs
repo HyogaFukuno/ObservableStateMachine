@@ -2,19 +2,128 @@ using R3;
 
 namespace ObservableStateMachine;
 
+
+/// <summary>
+/// フレームごとの通知を <see cref="Observable{T}"/> として扱い、ステートを順に実行するステートマシン。
+/// </summary>
+/// <remarks>
+/// <para>
+/// このインターフェースはスレッドセーフではない。一つのインスタンスに対する操作は同一スレッドから行うこと。
+/// </para>
+/// <para>
+/// 実行中に <see cref="IDisposable.Dispose"/> または <see cref="IAsyncDisposable.DisposeAsync"/> を呼ぶと、
+/// 実行中のステートの <see cref="State{TContext}.OnExit"/> を経てから、生成済みの全ステートが破棄される。
+/// <see cref="IDisposable.Dispose"/> は破棄の完了を待たずに戻ることがあるため、
+/// 完了まで待つ必要がある場合は <see cref="IAsyncDisposable.DisposeAsync"/> を使うこと。
+/// </para>
+/// <para>
+/// <see cref="State{TContext}.OnTick"/> の中で <see cref="IAsyncDisposable.DisposeAsync"/> の完了を同期的に待ってはならない。
+/// 破棄は <see cref="State{TContext}.OnTick"/> が戻るのを待つため、デッドロックする。
+/// </para>
+/// </remarks>
+/// <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
 public interface IStateMachine<TContext> : IStateHost<TContext>, IDisposable, IAsyncDisposable
 {
+    /// <summary>
+    /// 現在実行中のステートの型を返す。実行中でない場合は <c>null</c>。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 返すのは <see cref="StateFactory{TContext}"/> に登録した型であり、ファクトリが派生型のインスタンスを返した場合でも
+    /// インスタンスの実際の型ではなく登録時の型になる。そのため、返された型はそのまま
+    /// <see cref="At(Type)"/> や <see cref="IStateHost{TContext}.TryTransition(Type)"/> に渡せる。
+    /// </para>
+    /// <para>
+    /// 遷移先のステートの <see cref="State{TContext}.OnEnter"/> が呼ばれる直前に切り替わる。遷移を要求しただけでは変わらないため、
+    /// 要求済みの遷移先の有無は <see cref="IStateHost{TContext}.IsTransitionRequested"/> で確認すること。
+    /// </para>
+    /// <para>
+    /// <see cref="SetInitialState{TState}"/> を呼んだだけでは <c>null</c> のままで、<see cref="RunAsync"/> の終了時にも <c>null</c> へ戻る。
+    /// 破棄済みでも例外は送出しない。
+    /// </para>
+    /// </remarks>
     Type? CurrentStateType { get; }
 
+
+    /// <summary>
+    /// 登録済みの全ステートを事前に生成する。呼び出しは任意で、未生成のステートは必要になった時点で生成される。
+    /// </summary>
+    /// <remarks>
+    /// ステートの生成と <see cref="State{TContext}.OnInitialize"/> の実行タイミングを、
+    /// 初回の遷移時から任意の時点へ前倒しするためのメソッド。
+    /// ロード画面などで事前に呼んでおくことで、ゲームプレイ中のステート生成を避けられる。
+    /// 生成済みのステートは作り直さない。
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">ステートマシンが実行中の場合。</exception>
+    /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
     void Initialize();
+
     
+    /// <summary>
+    /// <see cref="RunAsync"/> で最初に実行するステートを指定する。
+    /// </summary>
+    /// <remarks>
+    /// 指定は一回の実行で消費される。<see cref="RunAsync"/> の終了後に再度実行する場合は、改めて指定すること。
+    /// </remarks>
+    /// <typeparam name="TState">最初に実行するステートの型。</typeparam>
+    /// <exception cref="InvalidOperationException">ステートマシンが実行中の場合、または指定した型が未登録の場合。</exception>
+    /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
     void SetInitialState<TState>() where TState : State<TContext>;
+
     
+    /// <summary>
+    /// 指定した型のステートのインスタンスを取得する。未生成であればこの時点で生成する。
+    /// </summary>
+    /// <typeparam name="TState">取得するステートの型。</typeparam>
+    /// <returns>ステートのインスタンス。同じ型に対しては常に同じインスタンスを返す。</returns>
+    /// <exception cref="InvalidOperationException">指定した型が未登録の場合。</exception>
+    /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
     TState At<TState>() where TState : State<TContext>;
 
+
+    /// <inheritdoc cref="At{TState}"/>
+    /// <param name="stateType">取得するステートの型。</param>
     State<TContext> At(Type stateType);
 
+
+    /// <summary>
+    /// ステートマシンを開始し、遷移先がなくなるまで実行し続ける。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 各ステートは <see cref="State{TContext}.OnEnter"/>、<see cref="State{TContext}.OnTick"/> の繰り返し、
+    /// <see cref="State{TContext}.OnExit"/> の順に実行される。
+    /// <see cref="State{TContext}.OnEnter"/> が正常に終わったステートでは、キャンセルや例外で終了する場合も
+    /// <see cref="State{TContext}.OnExit"/> が呼ばれる。
+    /// </para>
+    /// <para>
+    /// 「遷移先のステートがなくなったとき」「<paramref name="ct"/>、<see cref="Cancel"/>、破棄によってキャンセルされたとき」
+    /// 「ステート内で例外が送出されたとき」のいずれかで終了する。初期ステートが指定されていない場合は、何も実行せずに終了する。
+    /// </para>
+    /// <para>
+    /// キャンセルがステートの切り替わる合間に検出された場合は、<see cref="OperationCanceledException"/> を送出せずに終了する。
+    /// </para>
+    /// <para>
+    /// 終了時にはいずれの経路でも実行状態が解除されるため、<see cref="SetInitialState{TState}"/> で
+    /// 初期ステートを指定し直せば、同じインスタンスで再度実行できる。
+    /// </para>
+    /// </remarks>
+    /// <param name="ct">ステートマシン全体を停止させるためのキャンセルトークン。</param>
+    /// <returns>ステートマシンの終了を表すタスク。ステートが送出した例外もこのタスクから伝播する。</returns>
+    /// <exception cref="InvalidOperationException">すでに実行中の場合。</exception>
+    /// <exception cref="OperationCanceledException">ステートの Tick を待っている間、または Tick 中にキャンセルされた場合。</exception>
+    /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
     ValueTask RunAsync(CancellationToken ct = default);
 
+
+    /// <summary>
+    /// 実行中のステートマシンにキャンセルを要求する。実行中でない場合は何もしない。
+    /// </summary>
+    /// <remarks>
+    /// <see cref="State{TContext}.OnTick"/> の中から呼んだ場合、<see cref="State{TContext}.OnExit"/> は
+    /// <see cref="State{TContext}.OnTick"/> が戻ってから呼ばれる。
+    /// このメソッドは終了の完了を保証しないため、続けて次の実行を組み立てる場合は <see cref="RunAsync"/> の完了を待つこと。
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
     void Cancel();
 }

@@ -3,12 +3,39 @@ using R3;
 
 namespace ObservableStateMachine;
 
+
+/// <summary>
+/// <see cref="IStateMachine{TContext}"/> のインスタンスを生成するエントリポイント。
+/// </summary>
 public static class StateMachine
 {
+    /// <summary>
+    /// ステートマシンを生成する。
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="factory"/> の登録内容はこの時点でコピーされるため、
+    /// 生成後にファクトリを変更しても、返されたステートマシンには影響しない。
+    /// </remarks>
+    /// <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+    /// <param name="context">全ステートへ渡される共有コンテキスト。</param>
+    /// <param name="factory">使用するステートの生成方法を登録したファクトリ。</param>
+    /// <param name="frameProvider">
+    /// Tick の基準となるフレームを供給する <see cref="FrameProvider"/>。Unity では <c>UnityFrameProvider.Update</c> などを指定する。
+    /// ステートごとに変更する場合は <see cref="State{TContext}.OverrideFrameProvider"/> を使う。
+    /// </param>
+    /// <returns>生成したステートマシン。使い終わったら破棄すること。</returns>
     public static IStateMachine<TContext> Create<TContext>(TContext context, StateFactory<TContext> factory, FrameProvider frameProvider)
         => new StateMachine<TContext>(context, factory, frameProvider);
 }
 
+
+/// <summary>
+/// <see cref="IStateMachine{TContext}"/> の実装。
+/// </summary>
+/// <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+/// <param name="context">全ステートへ渡される共有コンテキスト。</param>
+/// <param name="factory">使用するステートの生成方法を登録したファクトリ。</param>
+/// <param name="frameProvider">Tick の基準となるフレームを供給する <see cref="FrameProvider"/>。</param>
 internal sealed class StateMachine<TContext>(TContext context,
                                              StateFactory<TContext> factory,
                                              FrameProvider frameProvider) : IStateMachine<TContext>
@@ -231,6 +258,12 @@ internal sealed class StateMachine<TContext>(TContext context,
         }
     }
 
+
+    /// <summary>
+    /// 一つのステートを、Enter から Exit まで実行する。
+    /// </summary>
+    /// <param name="current">実行するステート。</param>
+    /// <param name="ct">ステートマシン全体の停止を表すキャンセルトークン。</param>
     async Task RunStateAsync(State<TContext> current, CancellationToken ct)
     {
         // キャンセルは ForEachAsync だけに任せる。EveryUpdate にもトークンを渡すと、キャンセルが正常完了として届いてしまう。
@@ -293,6 +326,14 @@ internal sealed class StateMachine<TContext>(TContext context,
         }
     }
 
+
+    /// <summary>
+    /// キャンセルを要求し、全ステートを破棄する。
+    /// </summary>
+    /// <remarks>
+    /// 実行中の場合、ステートの破棄は <see cref="RunAsync"/> が巻き戻ってから行われるため、
+    /// このメソッドが戻った時点では終わっていないことがある。破棄の完了まで待つには <see cref="DisposeAsync"/> を使う。
+    /// </remarks>
     public void Dispose()
     {
         if (disposed) { return; }
@@ -316,6 +357,13 @@ internal sealed class StateMachine<TContext>(TContext context,
         }
     }
 
+
+    /// <summary>
+    /// キャンセルを要求し、実行中のステートの巻き戻りと、全ステートの破棄が終わるまで待つ。
+    /// </summary>
+    /// <remarks>
+    /// 先に <see cref="Dispose"/> が呼ばれている場合も、巻き戻りの途中であればその完了を待つ。
+    /// </remarks>
     public async ValueTask DisposeAsync()
     {
         var completion = runCompletion;
