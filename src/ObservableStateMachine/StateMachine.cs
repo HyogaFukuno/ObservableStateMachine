@@ -49,6 +49,16 @@ internal sealed class StateMachine<TContext>(TContext context,
     State<TContext>? nextState;
     Type? nextStateType;
     Type? currentStateType;
+    State<TContext>? currentState;
+    // ステートの続きが同期的に実行される SynchronizationContext。復元が呼び出しの中で完了することを保証するために使う。
+    SynchronizationContext? tickSynchronizationContext;
+    // nextState が遷移先ではなく復元先であることを表す。復元後に戻す遷移先は restoredNextState に置く。
+    bool restoreRequested;
+    State<TContext>? restoredNextState;
+    Type? restoredNextStateType;
+    // 実行中のステートを、Exit ではなく Discard で打ち切ることを表す。
+    bool discardRequested;
+    bool stopRequested;
     bool disposed;
 
     public bool IsTransitionRequested => nextState != null;
@@ -146,7 +156,9 @@ internal sealed class StateMachine<TContext>(TContext context,
             throw new InvalidOperationException("The method can only be called when the StateMachine is not running.");
         }
         
-        nextState = At<TState>();
+        var initial = At<TState>();
+        ClearRestore();
+        nextState = initial;
         nextStateType = typeof(TState);
     }
 
@@ -206,11 +218,18 @@ internal sealed class StateMachine<TContext>(TContext context,
         // DisposeAsync が「巻き戻りの完了」を待つための通知口。
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         runCompletion = completion;
+        var stopped = false;
 
         try
         {
             while (!exitCts.IsCancellationRequested)
             {
+                if (stopRequested)
+                {
+                    stopped = true;
+                    break;
+                }
+
                 if (nextState == null)
                 {
                     break;
@@ -218,10 +237,12 @@ internal sealed class StateMachine<TContext>(TContext context,
 
                 var current = nextState;
                 currentStateType = nextStateType;
-                nextState = null;
-                nextStateType = null;
+                var isRestore = restoreRequested;
+                nextState = restoredNextState;
+                nextStateType = restoredNextStateType;
+                ClearRestore();
 
-                await RunStateAsync(current, exitCts.Token);
+                await RunStateAsync(current, isRestore, exitCts.Token);
             }
         }
         finally
@@ -233,9 +254,19 @@ internal sealed class StateMachine<TContext>(TContext context,
             }
             
             exitCts.Dispose();
-            nextState = null;
-            nextStateType = null;
+            currentState = null;
             currentStateType = null;
+            tickSynchronizationContext = null;
+            discardRequested = false;
+            stopRequested = false;
+            ClearRestore();
+
+            // 実行していない時点へ復元した場合だけは、そのとき指定されていた初期ステートを残す。
+            if (!stopped)
+            {
+                nextState = null;
+                nextStateType = null;
+            }
 
             try
             {
@@ -263,9 +294,12 @@ internal sealed class StateMachine<TContext>(TContext context,
     /// 一つのステートを、Enter から Exit まで実行する。
     /// </summary>
     /// <param name="current">実行するステート。</param>
+    /// <param name="isRestore">スナップショットの復元による再開かどうか。</param>
     /// <param name="ct">ステートマシン全体の停止を表すキャンセルトークン。</param>
-    async Task RunStateAsync(State<TContext> current, CancellationToken ct)
+    async Task RunStateAsync(State<TContext> current, bool isRestore, CancellationToken ct)
     {
+        currentState = current;
+
         // キャンセルは ForEachAsync だけに任せる。EveryUpdate にもトークンを渡すと、キャンセルが正常完了として届いてしまう。
         var stateTicks = current.OverrideFrameProvider != null
             ? Observable.EveryUpdate(current.OverrideFrameProvider)
@@ -273,7 +307,7 @@ internal sealed class StateMachine<TContext>(TContext context,
 
         var stateTickObservable = current.Build(stateTicks);
 
-        current.Enter(context);
+        if (isRestore) { current.Restore(context); } else { current.Enter(context); }
 
         ExceptionDispatchInfo? error = null;
         try
@@ -283,6 +317,7 @@ internal sealed class StateMachine<TContext>(TContext context,
                 // OnEnter 内で CompleteTick された場合は、一度も Tick せずに終了する。
                 if (!current.IsCompletionRequested)
                 {
+                    tickSynchronizationContext = SynchronizationContext.Current;
                     await stateTickObservable.ForEachAsync(_ => current.Tick(context), ct);
                 }
             }
@@ -298,6 +333,13 @@ internal sealed class StateMachine<TContext>(TContext context,
             error = ExceptionDispatchInfo.Capture(e);
         }
 
+        if (discardRequested && error == null)
+        {
+            discardRequested = false;
+            current.Discard(context);
+            return;
+        }
+
         // Enter が成功した State は、キャンセルや例外で終わる場合も必ず Exit する。
         try
         {
@@ -309,6 +351,55 @@ internal sealed class StateMachine<TContext>(TContext context,
         }
 
         error?.Throw();
+    }
+
+    public StateMachineSnapshot CaptureSnapshot()
+    {
+        ThrowIfDisposed();
+        ThrowIfExecutingCallback();
+
+        // 復元してから RunAsync を呼ぶまでの間は、復元先を「実行中のステート」として保存する。
+        return restoreRequested
+            ? new StateMachineSnapshot(nextStateType, restoredNextStateType)
+            : new StateMachineSnapshot(currentStateType, nextStateType);
+    }
+
+    public void RestoreSnapshot(StateMachineSnapshot snapshot)
+    {
+        ThrowIfDisposed();
+        ThrowIfExecutingCallback();
+
+        var running = currentState;
+        if (running != null && SynchronizationContext.Current != tickSynchronizationContext)
+        {
+            throw new InvalidOperationException("RestoreSnapshot must be called on the same SynchronizationContext as the running state.");
+        }
+
+        // 未登録の型で失敗しても元の状態が残るよう、変更を始める前にすべて解決しておく。
+        var current = snapshot.CurrentStateType != null ? At(snapshot.CurrentStateType) : null;
+        var next = snapshot.NextStateType != null ? At(snapshot.NextStateType) : null;
+
+        ClearRestore();
+        if (current != null)
+        {
+            nextState = current;
+            nextStateType = snapshot.CurrentStateType;
+            restoreRequested = true;
+            restoredNextState = next;
+            restoredNextStateType = snapshot.NextStateType;
+        }
+        else
+        {
+            nextState = next;
+            nextStateType = snapshot.NextStateType;
+        }
+
+        if (running == null) { return; }
+
+        // 購読を終わらせると、RunAsync の続きがこの呼び出しの中で実行され、復元先の Tick を待つところまで進む。
+        stopRequested = current == null;
+        discardRequested = true;
+        running.StopTicking();
     }
 
     public void Cancel()
@@ -423,6 +514,22 @@ internal sealed class StateMachine<TContext>(TContext context,
         nextState = null;
         nextStateType = null;
         currentStateType = null;
+        ClearRestore();
+    }
+
+    void ClearRestore()
+    {
+        restoreRequested = false;
+        restoredNextState = null;
+        restoredNextStateType = null;
+    }
+
+    void ThrowIfExecutingCallback()
+    {
+        if (currentState?.IsExecutingCallback == true)
+        {
+            throw new InvalidOperationException("The method cannot be called from callbacks of the running state. Call it between frames.");
+        }
     }
 
     void ThrowIfDisposed()

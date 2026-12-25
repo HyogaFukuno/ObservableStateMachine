@@ -17,6 +17,10 @@ namespace ObservableStateMachine;
 /// どちらも行わなければ、キャンセルされるまで <see cref="OnTick"/> が呼ばれ続ける。
 /// </para>
 /// <para>
+/// スナップショットの復元では、<see cref="OnEnter"/> と <see cref="OnExit"/> の代わりに
+/// <see cref="OnRestore"/> と <see cref="OnDiscard"/> が呼ばれる。
+/// </para>
+/// <para>
 /// インスタンスは遷移のたびに作り直されず、再利用される。滞在ごとの状態は <see cref="OnEnter"/> で初期化すること。
 /// </para>
 /// </remarks>
@@ -36,6 +40,7 @@ public abstract class State<TContext> : IDisposable
 #endif    
     TaskCompletionSource<bool>? tickCompletion;
     bool ticking;
+    bool invoking;
     bool disposed;
 
 
@@ -44,6 +49,11 @@ public abstract class State<TContext> : IDisposable
     /// </summary>
     internal bool IsCompletionRequested { get; private set; }
 
+
+    /// <summary>
+    /// このステートのコールバックを実行している途中かどうかを返す。
+    /// </summary>
+    internal bool IsExecutingCallback => ticking || invoking;
 
     /// <summary>
     /// このステートの Tick に使う <see cref="FrameProvider"/>。<c>null</c> の場合はステートマシンに指定したものを使う。
@@ -80,6 +90,10 @@ public abstract class State<TContext> : IDisposable
     /// <para>
     /// <c>ThrottleFirst</c> は最初の値を即座に流すため、<see cref="OnEnter"/> の直後に最初の <see cref="OnTick"/> が呼ばれる。
     /// 最初の <see cref="OnTick"/> の前にも間隔を空けたい場合は <c>ThrottleLast</c> を使うこと。
+    /// </para>
+    /// <para>
+    /// オペレーターが内部で数えている時間や回数は、スナップショットに保存されない。
+    /// 復元の対象にするステートでは、経過時間などをコンテキストで数え、<see cref="CompleteTick"/> で終了させること。
     /// </para>
     /// </remarks>
     /// <param name="ticks">フレームごとに値を流す Observable。</param>
@@ -118,6 +132,7 @@ public abstract class State<TContext> : IDisposable
     /// <remarks>
     /// <para>
     /// <see cref="OnEnter"/> が正常に終わっていれば、キャンセル、破棄、例外で終了する場合も必ず一度呼ばれる。
+    /// ただし、スナップショットの復元で打ち切られた場合は、代わりに <see cref="OnDiscard"/> が呼ばれる。
     /// <see cref="OnEnter"/> で確保したリソースはここで解放すること。
     /// </para>
     /// <para>
@@ -126,6 +141,31 @@ public abstract class State<TContext> : IDisposable
     /// </remarks>
     /// <param name="context">共有コンテキスト。</param>
     protected virtual void OnExit(TContext context) { }
+
+    /// <summary>
+    /// スナップショットの復元によって、このステートの実行が再開するときに呼ばれる。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="OnEnter"/> の代わりに呼ばれる。<see cref="OnEnter"/> で確保しているリソースがあれば、ここで確保し直すこと。
+    /// コンテキストの値はすでに復元されている前提のため、初期化してはならない。
+    /// </para>
+    /// <para>
+    /// 以降の終了処理は通常と同じで、遷移やキャンセルで終了するときは <see cref="OnExit"/> が呼ばれる。
+    /// </para>
+    /// </remarks>
+    /// <param name="context">共有コンテキスト。</param>
+    protected virtual void OnRestore(TContext context) { }
+
+    /// <summary>
+    /// スナップショットの復元によって、このステートの実行が打ち切られるときに呼ばれる。
+    /// </summary>
+    /// <remarks>
+    /// <see cref="OnExit"/> の代わりに呼ばれる。<see cref="OnExit"/> で解放しているリソースがあれば、ここでも解放すること。
+    /// コンテキストの値はすでに復元されている可能性があるため、変更してはならない。
+    /// </remarks>
+    /// <param name="context">共有コンテキスト。</param>
+    protected virtual void OnDiscard(TContext context) { }
 
     /// <summary>
     /// ステートが破棄されるときに一度だけ呼ばれる。
@@ -168,12 +208,27 @@ public abstract class State<TContext> : IDisposable
         OnInitialize(context);
     }
     
-    internal Observable<Unit> Build(Observable<Unit> ticks) => Lifetime(ticks).TakeUntil(completedSubject);
+    internal Observable<Unit> Build(Observable<Unit> ticks)
+    {
+        invoking = true;
+        try { return Lifetime(ticks).TakeUntil(completedSubject); }
+        finally { invoking = false; }
+    }
 
     internal void Enter(TContext context)
     {
         IsCompletionRequested = false;
-        OnEnter(context);
+        invoking = true;
+        try { OnEnter(context); }
+        finally { invoking = false; }
+    }
+
+    internal void Restore(TContext context)
+    {
+        IsCompletionRequested = false;
+        invoking = true;
+        try { OnRestore(context); }
+        finally { invoking = false; }
     }
 
     internal void Tick(TContext context)
@@ -219,7 +274,22 @@ public abstract class State<TContext> : IDisposable
         }
     }
 
-    internal void Exit(TContext context) => OnExit(context);
+    internal void Exit(TContext context)
+    {
+        invoking = true;
+        try { OnExit(context); }
+        finally { invoking = false; }
+    }
+
+    internal void Discard(TContext context)
+    {
+        invoking = true;
+        try { OnDiscard(context); }
+        finally { invoking = false; }
+    }
+
+    /// <summary>復元のために Tick の購読を終わらせる。フレームの合間にだけ呼ぶこと。</summary>
+    internal void StopTicking() => completedSubject.OnNext(Unit.Default);
 
     
     /// <summary>
