@@ -1,13 +1,41 @@
+using System.Runtime.ExceptionServices;
 using R3;
 
 namespace ObservableStateMachine;
 
+
+/// <summary>
+/// <see cref="IStateMachine{TContext}"/> のインスタンスを生成するエントリポイント。
+/// </summary>
 public static class StateMachine
 {
+    /// <summary>
+    /// ステートマシンを生成する。
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="factory"/> の登録内容はこの時点でコピーされるため、
+    /// 生成後にファクトリを変更しても、返されたステートマシンには影響しない。
+    /// </remarks>
+    /// <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+    /// <param name="context">全ステートへ渡される共有コンテキスト。</param>
+    /// <param name="factory">使用するステートの生成方法を登録したファクトリ。</param>
+    /// <param name="frameProvider">
+    /// Tick の基準となるフレームを供給する <see cref="FrameProvider"/>。Unity では <c>UnityFrameProvider.Update</c> などを指定する。
+    /// ステートごとに変更する場合は <see cref="State{TContext}.OverrideFrameProvider"/> を使う。
+    /// </param>
+    /// <returns>生成したステートマシン。使い終わったら破棄すること。</returns>
     public static IStateMachine<TContext> Create<TContext>(TContext context, StateFactory<TContext> factory, FrameProvider frameProvider)
         => new StateMachine<TContext>(context, factory, frameProvider);
 }
 
+
+/// <summary>
+/// <see cref="IStateMachine{TContext}"/> の実装。
+/// </summary>
+/// <typeparam name="TContext">ステート間で共有するコンテキストの型。</typeparam>
+/// <param name="context">全ステートへ渡される共有コンテキスト。</param>
+/// <param name="factory">使用するステートの生成方法を登録したファクトリ。</param>
+/// <param name="frameProvider">Tick の基準となるフレームを供給する <see cref="FrameProvider"/>。</param>
 internal sealed class StateMachine<TContext>(TContext context,
                                              StateFactory<TContext> factory,
                                              FrameProvider frameProvider) : IStateMachine<TContext>
@@ -188,44 +216,12 @@ internal sealed class StateMachine<TContext>(TContext context,
                     break;
                 }
 
-                var stateCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(exitCts.Token);
-                try
-                {
-                    var current = nextState;
-                    currentStateType = nextStateType;
-                    nextState = null;
-                    nextStateType = null;
+                var current = nextState;
+                currentStateType = nextStateType;
+                nextState = null;
+                nextStateType = null;
 
-                    var stateTicks = current.OverrideFrameProvider != null 
-                        ? Observable.EveryUpdate(current.OverrideFrameProvider, stateCancellationTokenSource.Token)
-                        : ticks;
-                    
-                    var stateTickObservable = current.Build(stateTicks);
-
-                    current.Enter(context);
-                    await stateTickObservable.ForEachAsync(_ => current.Tick(context), stateCancellationTokenSource.Token);
-                    current.Exit(context);
-                    
-                    // 本体が正常終了した場合のみ、コールバックの例外を呼び出し元へ伝達する
-                    await CancelAsync(stateCancellationTokenSource);
-                }
-                catch
-                {
-                    try
-                    {
-                        await CancelAsync(stateCancellationTokenSource);
-                    }
-                    catch
-                    {
-                        // 本体の例外を呼び出し元へ届けるため、後始末側の例外は握り潰す
-                    }
-
-                    throw;
-                }
-                finally
-                {
-                    stateCancellationTokenSource.Dispose();
-                }
+                await RunStateAsync(current, exitCts.Token);
             }
         }
         finally
@@ -241,16 +237,7 @@ internal sealed class StateMachine<TContext>(TContext context,
             nextStateType = null;
             currentStateType = null;
 
-            if (ReferenceEquals(runCompletion, completion))
-            {
-                runCompletion = null;
-            }
-
             try
-            {
-                completion.TrySetResult(true);
-            }
-            finally
             {
                 // 実行中に Dispose された場合、State の破棄はここまで巻き戻ってから行う。
                 if (disposed)
@@ -258,7 +245,70 @@ internal sealed class StateMachine<TContext>(TContext context,
                     DisposeStates();
                 }
             }
+            finally
+            {
+                // DisposeAsync の待機側が State の破棄より先に再開しないよう、完了通知は必ず最後に行う。
+                if (ReferenceEquals(runCompletion, completion))
+                {
+                    runCompletion = null;
+                }
+
+                completion.TrySetResult(true);
+            }
         }
+    }
+
+
+    /// <summary>
+    /// 一つのステートを、Enter から Exit まで実行する。
+    /// </summary>
+    /// <param name="current">実行するステート。</param>
+    /// <param name="ct">ステートマシン全体の停止を表すキャンセルトークン。</param>
+    async Task RunStateAsync(State<TContext> current, CancellationToken ct)
+    {
+        // キャンセルは ForEachAsync だけに任せる。EveryUpdate にもトークンを渡すと、キャンセルが正常完了として届いてしまう。
+        var stateTicks = current.OverrideFrameProvider != null
+            ? Observable.EveryUpdate(current.OverrideFrameProvider)
+            : ticks;
+
+        var stateTickObservable = current.Build(stateTicks);
+
+        current.Enter(context);
+
+        ExceptionDispatchInfo? error = null;
+        try
+        {
+            try
+            {
+                // OnEnter 内で CompleteTick された場合は、一度も Tick せずに終了する。
+                if (!current.IsCompletionRequested)
+                {
+                    await stateTickObservable.ForEachAsync(_ => current.Tick(context), ct);
+                }
+            }
+            finally
+            {
+                // OnTick 内の CompleteTick / Cancel / Dispose では、OnTick の実行中にここへ到達する。
+                // Exit や破棄が OnTick を追い越さないように、OnTick が戻るのを待つ。
+                await current.WaitForTickAsync();
+            }
+        }
+        catch (Exception e)
+        {
+            error = ExceptionDispatchInfo.Capture(e);
+        }
+
+        // Enter が成功した State は、キャンセルや例外で終わる場合も必ず Exit する。
+        try
+        {
+            current.Exit(context);
+        }
+        catch when (error != null)
+        {
+            // 本体の例外を呼び出し元へ届けるため、Exit 側の例外は握り潰す
+        }
+
+        error?.Throw();
     }
 
     public void Cancel()
@@ -276,6 +326,14 @@ internal sealed class StateMachine<TContext>(TContext context,
         }
     }
 
+
+    /// <summary>
+    /// キャンセルを要求し、全ステートを破棄する。
+    /// </summary>
+    /// <remarks>
+    /// 実行中の場合、ステートの破棄は <see cref="RunAsync"/> が巻き戻ってから行われるため、
+    /// このメソッドが戻った時点では終わっていないことがある。破棄の完了まで待つには <see cref="DisposeAsync"/> を使う。
+    /// </remarks>
     public void Dispose()
     {
         if (disposed) { return; }
@@ -299,14 +357,30 @@ internal sealed class StateMachine<TContext>(TContext context,
         }
     }
 
+
+    /// <summary>
+    /// キャンセルを要求し、実行中のステートの巻き戻りと、全ステートの破棄が終わるまで待つ。
+    /// </summary>
+    /// <remarks>
+    /// 先に <see cref="Dispose"/> が呼ばれている場合も、巻き戻りの途中であればその完了を待つ。
+    /// </remarks>
     public async ValueTask DisposeAsync()
     {
-        if (disposed) { return; }
+        var completion = runCompletion;
+        if (disposed)
+        {
+            // 先に Dispose / DisposeAsync されていても、巻き戻りの途中ならその完了を待つ。
+            if (completion != null)
+            {
+                await completion.Task.ConfigureAwait(false);
+            }
+
+            return;
+        }
 
         disposed = true;
         
         var exitCts = exitCancellationTokenSource;
-        var completion = runCompletion;
         if (exitCts == null || completion == null)
         {
             DisposeStates();
@@ -315,7 +389,8 @@ internal sealed class StateMachine<TContext>(TContext context,
 
         try
         {
-            await CancelAsync(exitCts);
+            // CancelAsync はコールバックをスレッドプールで実行し、Exit や OnDispose が別スレッドに移るため使わない。
+            exitCts.Cancel();
         }
         catch
         {
@@ -331,7 +406,6 @@ internal sealed class StateMachine<TContext>(TContext context,
     {
         exitCancellationTokenSource?.Dispose();
         exitCancellationTokenSource = null;
-        runCompletion = null;
 
         foreach (var state in states.Values)
         {
@@ -354,15 +428,5 @@ internal sealed class StateMachine<TContext>(TContext context,
     void ThrowIfDisposed()
     {
         if (disposed) { throw new ObjectDisposedException(nameof(StateMachine<>)); }
-    }
-
-    static ValueTask CancelAsync(CancellationTokenSource cts)
-    {
-#if NET8_0_OR_GREATER
-        return new ValueTask(cts.CancelAsync());
-#else
-        cts.Cancel();
-        return default;
-#endif
     }
 }
