@@ -1,0 +1,24 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>observable-state-machine</id>
+    <version>1.0.0</version>
+    <title>ObservableStateMachine</title>
+    <authors>Hyouga</authors>
+    <license type="expression">MIT</license>
+    <licenseUrl>https://licenses.nuget.org/MIT</licenseUrl>
+    <readme>README.md</readme>
+    <projectUrl>https://github.com/HyogaFukuno/ObservableStateMachine</projectUrl>
+    <description>A lightweight StateMachine powered by R3 for .NET and Unity.</description>
+    <tags>statemachine fsm state-machine r3 rx observable unity gamedev</tags>
+    <repository type="git" url="https://github.com/HyogaFukuno/ObservableStateMachine" branch="refs/heads/main" commit="755a1e0872efa4cad329264a606d2c3a3a750bfb" />
+    <dependencies>
+      <group targetFramework="net11.0">
+        <dependency id="R3" version="1.3.1" exclude="Build,Analyzers" />
+      </group>
+      <group targetFramework=".NETStandard2.1">
+        <dependency id="R3" version="1.3.1" exclude="Build,Analyzers" />
+      </group>
+    </dependencies>
+  </metadata>
+</package>
