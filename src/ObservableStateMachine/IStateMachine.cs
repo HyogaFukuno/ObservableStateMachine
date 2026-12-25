@@ -128,27 +128,38 @@ public interface IStateMachine<TContext> : IStateHost<TContext>, IDisposable, IA
     void Cancel();
 
     /// <summary>
-    /// 現在どのステートにいるかを保存する。
+    /// 現在の状態を、指定したフレームのスナップショットとして保存する。
     /// </summary>
     /// <remarks>
     /// <para>
-    /// 保存されるのは、実行中のステートと指定済みの遷移先だけである。コンテキストの値は利用者側で保存すること。
+    /// 保存されるのは、実行中のステート、指定済みの遷移先、および <see cref="State{TContext, TSnapshot}"/> を継承したステートの値である。
+    /// コンテキストの値は利用者側で保存すること。
+    /// </para>
+    /// <para>
+    /// 保持する数は <see cref="StateMachine.Create{TContext}"/> の <c>snapshotCapacity</c> で決まる。
+    /// 同じフレームを再度保存すると上書きされ、<c>snapshotCapacity</c> の倍数だけ離れたフレームを保存した場合も、古い方は上書きされる。
+    /// </para>
+    /// <para>
+    /// 保存場所はステートの生成時に確保済みのため、このメソッド自体はヒープを確保しない。
     /// </para>
     /// <para>
     /// フレームの合間に呼ぶこと。実行中のステートの <see cref="State{TContext}.OnTick"/> などの中からは呼べない。
     /// </para>
     /// </remarks>
-    /// <returns>現在の状態を表すスナップショット。</returns>
-    /// <exception cref="InvalidOperationException">実行中のステートのコールバックの中から呼んだ場合。</exception>
+    /// <param name="frame">保存するフレームの番号。0 以上で、利用者側で管理しているものを渡す。</param>
+    /// <exception cref="InvalidOperationException">ステートのコールバックの中から呼んだ場合、または <c>snapshotCapacity</c> が 0 の場合。</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="frame"/> が負の場合。</exception>
     /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
-    StateMachineSnapshot CaptureSnapshot();
+    void CaptureSnapshot(int frame);
 
     /// <summary>
-    /// スナップショットを取得した時点のステートへ戻す。
+    /// 指定したフレームで保存した状態へ戻す。
     /// </summary>
     /// <remarks>
     /// <para>
-    /// 実行中のステートでは <see cref="State{TContext}.OnDiscard"/> が、復元先のステートでは <see cref="State{TContext}.OnRestore"/> が呼ばれる。
+    /// 実行中のステートの <see cref="State{TContext}.OnDiscard"/>、
+    /// 生成済みのすべてのステートの <see cref="State{TContext, TSnapshot}.RestoreState"/>、
+    /// 復元先のステートの <see cref="State{TContext}.OnResume"/> の順に呼ばれる。
     /// 遷移ではないため、<see cref="State{TContext}.OnExit"/> と <see cref="State{TContext}.OnEnter"/> は呼ばれない。
     /// 復元先が現在と同じステートの場合も同様である。
     /// </para>
@@ -157,19 +168,26 @@ public interface IStateMachine<TContext> : IStateHost<TContext>, IDisposable, IA
     /// コンテキストの値は、このメソッドを呼ぶ前に戻しておくこと。
     /// </para>
     /// <para>
-    /// 実行中でない場合は、次に <see cref="RunAsync"/> を呼んだ時点で復元先のステートから再開する。
+    /// その途中でステートが例外を送出した場合、ステートマシンは終了し、例外は <see cref="RunAsync"/> の呼び出し元へ伝播する。
+    /// </para>
+    /// <para>
+    /// 実行中でない場合は、値の書き戻しだけを行い、次に <see cref="RunAsync"/> を呼んだ時点で復元先のステートから再開する。
     /// 逆に、実行していない時点のスナップショットを実行中に復元した場合は、<see cref="RunAsync"/> が正常終了する。
     /// </para>
     /// <para>
     /// <see cref="State{TContext}.Lifetime"/> は復元のたびに購読し直されるため、
     /// 経過時間や回数を数えるオペレーターは最初から数え直しになる。
     /// </para>
+    /// <para>
+    /// 復元しても、復元先より後のフレームのスナップショットは消えない。計算し直した場合は、保存し直して上書きすること。
+    /// </para>
     /// </remarks>
-    /// <param name="snapshot">復元するスナップショット。</param>
+    /// <param name="frame">復元するフレームの番号。<see cref="CaptureSnapshot"/> に渡したものを指定する。</param>
     /// <exception cref="InvalidOperationException">
-    /// 実行中のステートのコールバックの中から呼んだ場合、ステートを開始したときと異なる <see cref="SynchronizationContext"/> から呼んだ場合、
-    /// またはスナップショットに含まれる型が未登録の場合。
+    /// 指定したフレームのスナップショットがない場合や上書き済みの場合、ステートのコールバックの中から呼んだ場合、
+    /// ステートを開始したときと異なる <see cref="SynchronizationContext"/> から呼んだ場合、または <c>snapshotCapacity</c> が 0 の場合。
     /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="frame"/> が負の場合。</exception>
     /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
-    void RestoreSnapshot(StateMachineSnapshot snapshot);
+    void RestoreSnapshot(int frame);
 }

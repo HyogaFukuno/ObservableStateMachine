@@ -5,6 +5,8 @@ namespace ObservableStateMachine.Tests;
 /// <summary>StateA を初期 State とし、フレームを手動で進められるステートマシン一式。</summary>
 public sealed class StateMachineFixture
 {
+    public const int SnapshotCapacity = 4;
+
     static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     public StateMachineFixture()
@@ -13,7 +15,7 @@ public sealed class StateMachineFixture
         factory.Register(() => A);
         factory.Register(() => B);
 
-        Machine = StateMachine.Create(Log, factory, Frames);
+        Machine = StateMachine.Create(Log, factory, Frames, SnapshotCapacity);
         Machine.SetInitialState<StateA>();
         LogStart = Log.Snapshot().Length;
     }

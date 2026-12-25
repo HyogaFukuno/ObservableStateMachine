@@ -23,9 +23,24 @@ public static class StateMachine
     /// Tick の基準となるフレームを供給する <see cref="FrameProvider"/>。Unity では <c>UnityFrameProvider.Update</c> などを指定する。
     /// ステートごとに変更する場合は <see cref="State{TContext}.OverrideFrameProvider"/> を使う。
     /// </param>
+    /// <param name="snapshotCapacity">
+    /// 保持するスナップショットの数。連続するフレームで保存する場合、直近のこの数だけ復元できる。
+    /// 既定の 0 では保存場所を確保せず、スナップショットは使えない。
+    /// </param>
     /// <returns>生成したステートマシン。使い終わったら破棄すること。</returns>
-    public static IStateMachine<TContext> Create<TContext>(TContext context, StateFactory<TContext> factory, FrameProvider frameProvider)
-        => new StateMachine<TContext>(context, factory, frameProvider);
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="snapshotCapacity"/> が負の場合。</exception>
+    public static IStateMachine<TContext> Create<TContext>(TContext context,
+                                                           StateFactory<TContext> factory,
+                                                           FrameProvider frameProvider,
+                                                           int snapshotCapacity = 0)
+    {
+        if (snapshotCapacity < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(snapshotCapacity), snapshotCapacity, "The capacity must not be negative.");
+        }
+
+        return new StateMachine<TContext>(context, factory, frameProvider, snapshotCapacity);
+    }
 }
 
 
@@ -36,14 +51,32 @@ public static class StateMachine
 /// <param name="context">全ステートへ渡される共有コンテキスト。</param>
 /// <param name="factory">使用するステートの生成方法を登録したファクトリ。</param>
 /// <param name="frameProvider">Tick の基準となるフレームを供給する <see cref="FrameProvider"/>。</param>
+/// <param name="snapshotCapacity">保持するスナップショットの数。</param>
 internal sealed class StateMachine<TContext>(TContext context,
                                              StateFactory<TContext> factory,
-                                             FrameProvider frameProvider) : IStateMachine<TContext>
+                                             FrameProvider frameProvider,
+                                             int snapshotCapacity) : IStateMachine<TContext>
 {
+    /// <summary>あるフレームで、ステートマシンがどのステートにいたかの記録。値は各ステートが同じ番号の場所に保存する。</summary>
+    struct SnapshotSlot
+    {
+        public bool IsValid;
+        public int Frame;
+        public State<TContext>? Current;
+        public Type? CurrentType;
+        public State<TContext>? Next;
+        public Type? NextType;
+        // 保存した時点で生成済みだったステートの数。これ以降に生成されたステートには保存した値がない。
+        public int StateCount;
+    }
+
     readonly TContext context = context;
     readonly Dictionary<Type, Func<State<TContext>>> factories = new(factory.factories);
     readonly Observable<Unit> ticks = Observable.EveryUpdate(frameProvider);
     readonly Dictionary<Type, State<TContext>> states = [];
+    // 生成した順に並べたステート。破棄するまで増えるだけなので、番号がずれない。
+    readonly List<State<TContext>> createdStates = [];
+    readonly SnapshotSlot[] snapshotSlots = new SnapshotSlot[snapshotCapacity];
     CancellationTokenSource? exitCancellationTokenSource;
     TaskCompletionSource<bool>? runCompletion;
     State<TContext>? nextState;
@@ -58,7 +91,12 @@ internal sealed class StateMachine<TContext>(TContext context,
     Type? restoredNextStateType;
     // 実行中のステートを、Exit ではなく Discard で打ち切ることを表す。
     bool discardRequested;
+    // Discard の後に書き戻す値の保存場所と、そこに値があるステートの数。
+    int restoreIndex;
+    int restoreStateCount;
     bool stopRequested;
+    // 各ステートの値を保存、復元している途中であることを表す。
+    bool processingSnapshot;
     bool disposed;
 
     public bool IsTransitionRequested => nextState != null;
@@ -141,9 +179,7 @@ internal sealed class StateMachine<TContext>(TContext context,
             // At<TState>() で生成済みのインスタンスを破棄せず再利用する。
             if (states.ContainsKey(pair.Key)) { continue; }
 
-            var state = pair.Value.Invoke();
-            state.Initialize(this, context);
-            states[pair.Key] = state;
+            CreateState(pair.Key, pair.Value);
         }
     }
 
@@ -176,10 +212,7 @@ internal sealed class StateMachine<TContext>(TContext context,
             throw new InvalidOperationException($"Type {typeof(TState).Name} is not registered in the factory. Did you forget to add it to StateFactory?");
         }
 
-        var state = stateFactory.Invoke();
-        state.Initialize(this, context);
-        states[typeof(TState)] = state;
-        return (TState)state;
+        return (TState)CreateState(typeof(TState), stateFactory);
     }
 
     public State<TContext> At(Type stateType)
@@ -196,9 +229,17 @@ internal sealed class StateMachine<TContext>(TContext context,
             throw new InvalidOperationException($"Type {stateType.Name} is not registered in the factory. Did you forget to add it to StateFactory?");
         }
 
+        return CreateState(stateType, stateFactory);
+    }
+
+    State<TContext> CreateState(Type stateType, Func<State<TContext>> stateFactory)
+    {
         var state = stateFactory.Invoke();
         state.Initialize(this, context);
+        if (snapshotSlots.Length > 0) { state.PrepareSnapshots(snapshotSlots.Length); }
+
         states[stateType] = state;
+        createdStates.Add(state);
         return state;
     }
 
@@ -307,7 +348,7 @@ internal sealed class StateMachine<TContext>(TContext context,
 
         var stateTickObservable = current.Build(stateTicks);
 
-        if (isRestore) { current.Restore(context); } else { current.Enter(context); }
+        if (isRestore) { current.Resume(context); } else { current.Enter(context); }
 
         ExceptionDispatchInfo? error = null;
         try
@@ -337,6 +378,7 @@ internal sealed class StateMachine<TContext>(TContext context,
         {
             discardRequested = false;
             current.Discard(context);
+            RestoreValues(restoreIndex, restoreStateCount);
             return;
         }
 
@@ -353,21 +395,48 @@ internal sealed class StateMachine<TContext>(TContext context,
         error?.Throw();
     }
 
-    public StateMachineSnapshot CaptureSnapshot()
+    public void CaptureSnapshot(int frame)
     {
         ThrowIfDisposed();
         ThrowIfExecutingCallback();
+
+        var index = GetSnapshotIndex(frame);
+        ref var slot = ref snapshotSlots[index];
+
+        // CaptureState が失敗した場合に、途中まで上書きした値を復元できないようにする。
+        slot.IsValid = false;
+
+        processingSnapshot = true;
+        try
+        {
+            for (var i = 0; i < createdStates.Count; i++) { createdStates[i].CaptureSnapshot(index); }
+        }
+        finally
+        {
+            processingSnapshot = false;
+        }
 
         // 復元してから RunAsync を呼ぶまでの間は、復元先を「実行中のステート」として保存する。
-        return restoreRequested
-            ? new StateMachineSnapshot(nextStateType, restoredNextStateType)
-            : new StateMachineSnapshot(currentStateType, nextStateType);
+        slot.Current = restoreRequested ? nextState : currentState;
+        slot.CurrentType = restoreRequested ? nextStateType : currentStateType;
+        slot.Next = restoreRequested ? restoredNextState : nextState;
+        slot.NextType = restoreRequested ? restoredNextStateType : nextStateType;
+        slot.StateCount = createdStates.Count;
+        slot.Frame = frame;
+        slot.IsValid = true;
     }
 
-    public void RestoreSnapshot(StateMachineSnapshot snapshot)
+    public void RestoreSnapshot(int frame)
     {
         ThrowIfDisposed();
         ThrowIfExecutingCallback();
+
+        var index = GetSnapshotIndex(frame);
+        var slot = snapshotSlots[index];
+        if (!slot.IsValid || slot.Frame != frame)
+        {
+            throw new InvalidOperationException($"The snapshot of frame {frame} does not exist. It was never captured, or it was overwritten by a newer one.");
+        }
 
         var running = currentState;
         if (running != null && SynchronizationContext.Current != tickSynchronizationContext)
@@ -375,31 +444,63 @@ internal sealed class StateMachine<TContext>(TContext context,
             throw new InvalidOperationException("RestoreSnapshot must be called on the same SynchronizationContext as the running state.");
         }
 
-        // 未登録の型で失敗しても元の状態が残るよう、変更を始める前にすべて解決しておく。
-        var current = snapshot.CurrentStateType != null ? At(snapshot.CurrentStateType) : null;
-        var next = snapshot.NextStateType != null ? At(snapshot.NextStateType) : null;
+        // 実行中の場合は、今の値のまま Discard できるように、Discard の後で値を書き戻す。
+        if (running == null) { RestoreValues(index, slot.StateCount); }
 
         ClearRestore();
-        if (current != null)
+        if (slot.Current != null)
         {
-            nextState = current;
-            nextStateType = snapshot.CurrentStateType;
+            nextState = slot.Current;
+            nextStateType = slot.CurrentType;
             restoreRequested = true;
-            restoredNextState = next;
-            restoredNextStateType = snapshot.NextStateType;
+            restoredNextState = slot.Next;
+            restoredNextStateType = slot.NextType;
         }
         else
         {
-            nextState = next;
-            nextStateType = snapshot.NextStateType;
+            nextState = slot.Next;
+            nextStateType = slot.NextType;
         }
 
         if (running == null) { return; }
 
         // 購読を終わらせると、RunAsync の続きがこの呼び出しの中で実行され、復元先の Tick を待つところまで進む。
-        stopRequested = current == null;
+        stopRequested = slot.Current == null;
         discardRequested = true;
+        restoreIndex = index;
+        restoreStateCount = slot.StateCount;
         running.StopTicking();
+    }
+
+    void RestoreValues(int index, int stateCount)
+    {
+        processingSnapshot = true;
+        try
+        {
+            for (var i = 0; i < createdStates.Count; i++)
+            {
+                if (i < stateCount) { createdStates[i].RestoreSnapshot(index); } else { createdStates[i].RestoreInitialSnapshot(); }
+            }
+        }
+        finally
+        {
+            processingSnapshot = false;
+        }
+    }
+
+    int GetSnapshotIndex(int frame)
+    {
+        if (snapshotSlots.Length == 0)
+        {
+            throw new InvalidOperationException("Snapshots are disabled. Specify snapshotCapacity in StateMachine.Create to use them.");
+        }
+
+        if (frame < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(frame), frame, "The frame must not be negative.");
+        }
+
+        return frame % snapshotSlots.Length;
     }
 
     public void Cancel()
@@ -511,6 +612,8 @@ internal sealed class StateMachine<TContext>(TContext context,
         }
 
         states.Clear();
+        createdStates.Clear();
+        Array.Clear(snapshotSlots, 0, snapshotSlots.Length);
         nextState = null;
         nextStateType = null;
         currentStateType = null;
@@ -526,9 +629,9 @@ internal sealed class StateMachine<TContext>(TContext context,
 
     void ThrowIfExecutingCallback()
     {
-        if (currentState?.IsExecutingCallback == true)
+        if (processingSnapshot || currentState?.IsExecutingCallback == true)
         {
-            throw new InvalidOperationException("The method cannot be called from callbacks of the running state. Call it between frames.");
+            throw new InvalidOperationException("The method cannot be called from callbacks of a state. Call it between frames.");
         }
     }
 
