@@ -6,7 +6,11 @@ public abstract class State<TContext> : IDisposable
 {
     protected IStateHost<TContext>? stateMachine;
     readonly Subject<Unit> completedSubject = new();
+#if NET9_0_OR_GREATER
+    readonly Lock tickGate = new();
+#else
     readonly object tickGate = new();
+#endif    
     TaskCompletionSource<bool>? tickCompletion;
     bool ticking;
     bool disposed;
