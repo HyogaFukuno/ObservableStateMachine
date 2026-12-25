@@ -8,6 +8,8 @@ R3 based State Machine for Unity and .NET
 ObservableStateMachineは、[R3](https://github.com/Cysharp/R3)をベースにしたUnity/.NET向けのステートマシンライブラリです。
 R3の `FrameProvider` が供給するフレームに合わせてStateを動かし、ステートマシン全体の実行はCancellationTokenで制御します。
 
+任意のフレームの状態を保存して復元できるため、ロールバックや巻き戻しにも対応できます。詳細は[スナップショットとロールバック](#スナップショットとロールバック)の項目を参照してください。
+
 ## インストール
 
 ObservableStateMachineは .NET Standard 2.1 以上をサポートしています。パッケージはNuGetから入手することが可能です。
@@ -227,6 +229,85 @@ await using var stateMachine = StateMachine.Create(context, factory, frameProvid
 いっぽう `Dispose()` は完了を待たないため、`OnTick` の中や別のスレッドから呼んだ場合などは、戻った時点でまだ `OnDispose()` が呼ばれていないことがあります。Unityの `MonoBehaviour.OnDestroy()` のように非同期に待てない場所ではこちらを使ってください。
 
 なお、`OnTick` の中で `DisposeAsync()` の完了を同期的に待つと、破棄と `OnTick` が互いを待ち続けてデッドロックします。
+
+### スナップショットとロールバック
+
+ある時点の状態を保存しておき、あとからその時点へ戻すことができます。ロールバック方式のネットワーク対戦や、巻き戻し、リプレイなどに利用できます。
+
+`CaptureSnapshot()` が保存するのは「どのStateにいるか」と「指定済みの遷移先」だけです。**座標や経過時間などの値はコンテキストに置き、スナップショットと一緒に利用者側で保存してください。** Stateのメンバ変数は保存されません。
+
+次の例では、値を一つの構造体にまとめることで、代入だけで保存と復元ができるようにしています。
+
+```cs
+struct World
+{
+	public int Position;
+	public int Elapsed;
+}
+
+class Game
+{
+	public World World;
+	public int Input;
+}
+
+class DashState : State<Game>
+{
+	protected override void OnEnter(Game game) => game.World.Elapsed = 0;
+
+	protected override void OnTick(Game game)
+	{
+		game.World.Position += game.Input;
+
+		// 経過フレームもコンテキストで数える
+		if (++game.World.Elapsed >= 30)
+		{
+			CompleteTick();
+		}
+	}
+}
+```
+
+1フレームの間に何度も計算し直せるように、フレームの供給元には `ManualFrameProvider` を使います。`Advance()` を呼ぶたびに、ステートマシンが1フレーム進みます。
+
+```cs
+var frames = new ManualFrameProvider();
+var stateMachine = StateMachine.Create(game, factory, frames);
+stateMachine.SetInitialState<DashState>();
+var run = stateMachine.RunAsync(ct);
+
+// 保存する
+var savedWorld = game.World;
+var savedMachine = stateMachine.CaptureSnapshot();
+
+// 予測した入力で進める
+game.Input = predictedInput;
+frames.Advance();
+
+// 予測が外れていたら、保存した時点へ戻して正しい入力で計算し直す
+game.World = savedWorld;
+stateMachine.RestoreSnapshot(savedMachine);
+
+game.Input = actualInput;
+frames.Advance();
+```
+
+復元は遷移ではないため、`OnEnter` と `OnExit` は呼ばれません。代わりに、復元先のStateでは `OnRestore` が、打ち切られるStateでは `OnDiscard` が呼ばれます。`OnEnter` で購読などのリソースを確保しているStateでは、`OnRestore` で確保し直し、`OnDiscard` で解放してください。
+
+```cs
+protected override void OnEnter(Foo context) => Subscribe();
+protected override void OnRestore(Foo context) => Subscribe();
+
+protected override void OnExit(Foo context) => subscription?.Dispose();
+protected override void OnDiscard(Foo context) => subscription?.Dispose();
+```
+
+利用時は、次の点に注意してください。
+
+- 保存と復元は、フレームの合間に呼んでください。`OnTick` など、実行中のStateのコールバックの中から呼ぶと例外になります。
+- 復元は、Stateを開始したときと同じ `SynchronizationContext` から呼んでください。Unityであればメインスレッドから呼べば問題ありません。
+- `Lifetime` をオーバーライドしている場合、`Take` や `ThrottleFirst` などのオペレーターが内部で数えている時間や回数は復元できず、最初から数え直しになります。復元するStateでは、上の例のようにコンテキストで数えてください。
+- `RunAsync` の終了後に復元した場合は、もう一度 `RunAsync` を呼ぶと復元先のStateから再開します。
 
 ### スレッド安全性
 
