@@ -425,17 +425,25 @@ public class PlayerController : MonoBehaviour
 
 #### 復元時に呼ばれるメソッド
 
-復元は遷移ではないため、`OnEnter` と `OnExit` は呼ばれません。代わりに、打ち切られるStateでは `OnDiscard` が、復元先のStateでは `OnRestore` が呼ばれます。`OnEnter` で購読などのリソースを確保しているStateでは、`OnDiscard` で解放し、`OnRestore` で確保し直してください。
+復元は遷移ではないため、`OnEnter` と `OnExit` は呼ばれません。代わりに、次の順に呼ばれます。
+
+| 順番 | メソッド | 呼ばれるState | 役割 |
+|---|---|---|---|
+| 1 | `OnDiscard` | 実行中だったState | 購読などを解放する |
+| 2 | `RestoreState` | `TSnapshot` を定義した、生成済みの全State | 値を書き戻す |
+| 3 | `OnResume` | 復元先のState | 購読などを確保し直す |
+
+`RestoreState` は実行中でないStateでも呼ばれるため、値の書き戻しだけを行ってください。使用回数やクールダウンのように、ほかのStateに遷移しても残る値を正しく戻すためです。
+
+`OnDiscard` と `OnResume` は、`OnEnter` で購読などのリソースを確保しているStateだけがオーバーライドすれば十分です。
 
 ```cs
 protected override void OnEnter(Foo context) => Subscribe();
-protected override void OnRestore(Foo context) => Subscribe();
+protected override void OnResume(Foo context) => Subscribe();
 
 protected override void OnExit(Foo context) => subscription?.Dispose();
 protected override void OnDiscard(Foo context) => subscription?.Dispose();
 ```
-
-`RestoreState` による値の復元は、`OnDiscard` と `OnRestore` より先に行われます。
 
 #### 注意点
 
