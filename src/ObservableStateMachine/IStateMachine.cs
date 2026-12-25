@@ -126,4 +126,50 @@ public interface IStateMachine<TContext> : IStateHost<TContext>, IDisposable, IA
     /// </remarks>
     /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
     void Cancel();
+
+    /// <summary>
+    /// 現在どのステートにいるかを保存する。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 保存されるのは、実行中のステートと指定済みの遷移先だけである。コンテキストの値は利用者側で保存すること。
+    /// </para>
+    /// <para>
+    /// フレームの合間に呼ぶこと。実行中のステートの <see cref="State{TContext}.OnTick"/> などの中からは呼べない。
+    /// </para>
+    /// </remarks>
+    /// <returns>現在の状態を表すスナップショット。</returns>
+    /// <exception cref="InvalidOperationException">実行中のステートのコールバックの中から呼んだ場合。</exception>
+    /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+    StateMachineSnapshot CaptureSnapshot();
+
+    /// <summary>
+    /// スナップショットを取得した時点のステートへ戻す。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 実行中のステートでは <see cref="State{TContext}.OnDiscard"/> が、復元先のステートでは <see cref="State{TContext}.OnRestore"/> が呼ばれる。
+    /// 遷移ではないため、<see cref="State{TContext}.OnExit"/> と <see cref="State{TContext}.OnEnter"/> は呼ばれない。
+    /// 復元先が現在と同じステートの場合も同様である。
+    /// </para>
+    /// <para>
+    /// 実行中に呼んだ場合、復元はこのメソッドが戻るまでに完了し、復元先のステートは次のフレームから Tick される。
+    /// コンテキストの値は、このメソッドを呼ぶ前に戻しておくこと。
+    /// </para>
+    /// <para>
+    /// 実行中でない場合は、次に <see cref="RunAsync"/> を呼んだ時点で復元先のステートから再開する。
+    /// 逆に、実行していない時点のスナップショットを実行中に復元した場合は、<see cref="RunAsync"/> が正常終了する。
+    /// </para>
+    /// <para>
+    /// <see cref="State{TContext}.Lifetime"/> は復元のたびに購読し直されるため、
+    /// 経過時間や回数を数えるオペレーターは最初から数え直しになる。
+    /// </para>
+    /// </remarks>
+    /// <param name="snapshot">復元するスナップショット。</param>
+    /// <exception cref="InvalidOperationException">
+    /// 実行中のステートのコールバックの中から呼んだ場合、ステートを開始したときと異なる <see cref="SynchronizationContext"/> から呼んだ場合、
+    /// またはスナップショットに含まれる型が未登録の場合。
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">ステートマシンが破棄済みの場合。</exception>
+    void RestoreSnapshot(StateMachineSnapshot snapshot);
 }

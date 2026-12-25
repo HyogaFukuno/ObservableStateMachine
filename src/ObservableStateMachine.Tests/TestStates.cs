@@ -28,6 +28,8 @@ public abstract class RecordingState : State<TestContextLog>
     public Action? Entering { get; set; }
     public Action? Ticking { get; set; }
     public Action? Exiting { get; set; }
+    public Action? Restoring { get; set; }
+    public Action? Discarding { get; set; }
     public Action? Disposing { get; set; }
     public Func<Observable<Unit>, Observable<Unit>>? LifetimeOverride { get; set; }
     public FrameProvider? FrameProviderOverride { get; set; }
@@ -66,6 +68,18 @@ public abstract class RecordingState : State<TestContextLog>
     {
         context.Add($"{Name}.Exit");
         Exiting?.Invoke();
+    }
+
+    protected override void OnRestore(TestContextLog context)
+    {
+        context.Add($"{Name}.Restore");
+        Restoring?.Invoke();
+    }
+
+    protected override void OnDiscard(TestContextLog context)
+    {
+        context.Add($"{Name}.Discard");
+        Discarding?.Invoke();
     }
 
     protected override void OnDispose()
