@@ -1,0 +1,16 @@
+# 変更履歴
+
+本ファイルは [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) の形式に従い、
+バージョニングは [セマンティック バージョニング](https://semver.org/lang/ja/) に従います。
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-25
+
+最初のリリースです。
+
+### 追加
+
+- R3の `FrameProvider` を基準にStateを動かすステートマシンを追加しました。`StateMachine.Create(context, factory, frameProvider)` で生成します。
+- Stateの基底クラス `State<TContext>` を追加しました。`OnEnter` / `OnTick` / `OnExit` で処理を記述し、`CompleteTick()` で終了します。`OnEnter` が成功したStateは、キャンセルや例外で終了する場合も `OnExit` が呼ばれます。
+- `OnTick` を呼ぶタイミングとStateの寿命を変更する `Lifetime` と、State単位でフレームの供給元を変更する `OverrideFrameProvider` を追加しました。
