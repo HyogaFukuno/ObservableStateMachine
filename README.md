@@ -231,6 +231,25 @@ class KnockbackState : State<Foo>
 
 `OverrideFrameProvider` は「どのフレームを基準にするか」、`Lifetime` は「そのフレームのうち、いつ `OnTick` を呼び、いつ終わるか」を決めます。両方を同時に使うこともできます。
 
+### キャプチャを避けてStateを登録する
+
+Stateの生成に外部の値を使う場合、ラムダ式で直接参照するとキャプチャによるアロケーションが発生します。
+`Register()` の第一引数に値を渡すと、デリゲートの引数として受け取れるため、`static` ラムダで登録できます。`Replace()` でも同じ書き方ができます。
+
+```cs
+// enemyService をキャプチャするため、登録のたびにアロケーションが発生する
+factory.Register(() => new ChaseState(enemyService));
+
+// 引数として受け取るため、キャプチャが発生しない
+factory.Register(enemyService, static service => new ChaseState(service));
+
+// 複数の値を渡す場合はタプルを使う
+factory.Register((enemyService, audio), static x => new AttackState(x.enemyService, x.audio));
+```
+
+- タプルなどの値型を渡した場合は、登録時にボックス化が一度だけ発生します。
+- 値は登録した時点のものが使われます。キャプチャと異なり、後から元の変数へ代入しても反映されません。
+
 ### Stateの生成タイミング
 
 Stateのインスタンスは、初期Stateや遷移先として初めて指定された時点で生成され、`OnInitialize` が呼ばれます。特に何もしなくてもこの遅延生成で動作します。
