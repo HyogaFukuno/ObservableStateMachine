@@ -71,7 +71,7 @@ internal sealed class StateMachine<TContext>(TContext context,
     }
 
     readonly TContext context = context;
-    readonly Dictionary<Type, Func<State<TContext>>> factories = new(factory.factories);
+    readonly Dictionary<Type, StateRegistration<TContext>> factories = new(factory.factories);
     readonly Observable<Unit> ticks = Observable.EveryUpdate(frameProvider);
     readonly Dictionary<Type, State<TContext>> states = [];
     // 生成した順に並べたステート。破棄するまで増えるだけなので、番号がずれない。
@@ -207,12 +207,12 @@ internal sealed class StateMachine<TContext>(TContext context,
             return (TState)cached;
         }
 
-        if (!factories.TryGetValue(typeof(TState), out var stateFactory))
+        if (!factories.TryGetValue(typeof(TState), out var registration))
         {
             throw new InvalidOperationException($"Type {typeof(TState).Name} is not registered in the factory. Did you forget to add it to StateFactory?");
         }
 
-        return (TState)CreateState(typeof(TState), stateFactory);
+        return (TState)CreateState(typeof(TState), registration);
     }
 
     public State<TContext> At(Type stateType)
@@ -224,17 +224,17 @@ internal sealed class StateMachine<TContext>(TContext context,
             return cached;
         }
 
-        if (!factories.TryGetValue(stateType, out var stateFactory))
+        if (!factories.TryGetValue(stateType, out var registration))
         {
             throw new InvalidOperationException($"Type {stateType.Name} is not registered in the factory. Did you forget to add it to StateFactory?");
         }
 
-        return CreateState(stateType, stateFactory);
+        return CreateState(stateType, registration);
     }
 
-    State<TContext> CreateState(Type stateType, Func<State<TContext>> stateFactory)
+    State<TContext> CreateState(Type stateType, StateRegistration<TContext> registration)
     {
-        var state = stateFactory.Invoke();
+        var state = registration.Create();
         state.Initialize(this, context);
         if (snapshotSlots.Length > 0) { state.PrepareSnapshots(snapshotSlots.Length); }
 
